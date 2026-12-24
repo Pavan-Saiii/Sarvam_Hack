@@ -1,0 +1,5 @@
+.env
+.venv/
+AGENTS.md
+MEMORY.md
+DECISIONS.md
