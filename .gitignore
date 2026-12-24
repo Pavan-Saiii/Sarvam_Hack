@@ -3,3 +3,5 @@
 AGENTS.md
 MEMORY.md
 DECISIONS.md
+__pycache__/
+*.py[cod]
