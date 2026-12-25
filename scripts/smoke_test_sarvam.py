@@ -70,26 +70,6 @@ def main(argv: List[str] | None = None) -> int:
             else:
                 raise RuntimeError("Job polling timed out after 60 iterations")
             results = get_job_results(job_id=job_id)
-            print(f"results type: {type(results)}")
-            print(f"results keys: {list(results.keys()) if isinstance(results, dict) else 'N/A'}")
-            print(f"results preview: {str(results)[:500]}")
-            if results.get("documents") and results["documents"] and results["documents"][0].get("pages") and results["documents"][0]["pages"] and results["documents"][0]["pages"][0]:
-                print(list(results["documents"][0]["pages"][0].keys()))
-                print(str(results["documents"][0]["pages"][0])[:800])
-            # Debug: print first block containing "<table"
-            found = False
-            for doc in results.get("documents", []):
-                if found:
-                    break
-                for page in doc.get("pages", []):
-                    if found:
-                        break
-                    for block in page.get("blocks", []):
-                        text = block.get("text", "")
-                        if "<table" in text.lower():
-                            print(text[:1500])
-                            found = True
-                            break
             rows = parse_pdf_to_rows(results)
             print("Parsed PDF rows:")
             for r in rows:

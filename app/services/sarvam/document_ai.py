@@ -168,8 +168,10 @@ def _payment_mode_from_details(details: str) -> str:
     return "unknown"
 
 def _clean_description(text: str) -> str:
-    text = re.sub(r"\bUTR\s*No[:.\s]*[A-Za-z0-9]+\b", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bTransaction\s*ID[:.\s]*[A-Za-z0-9]+\b", "", text, flags=re.IGNORECASE)
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
     return text.strip()
 
 def _parse_html_table(html_text: str) -> List[List[str]]:

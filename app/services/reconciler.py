@@ -153,12 +153,15 @@ def reconcile_pdf_row(
         verdict = ai_judge(row, shortlist)
 
     # Step 4: Layer 2 / Layer 3 resolution
+    target_id = verdict.matched_expense_id
+    if isinstance(target_id, str):
+        target_id = UUID(target_id)
     if (
         verdict.action == "merge"
         and verdict.confidence >= AUTO_RESOLVE_CONFIDENCE
-        and verdict.matched_expense_id in shortlist_by_id
+        and target_id in shortlist_by_id
     ):
-        target = shortlist_by_id[verdict.matched_expense_id]
+        target = shortlist_by_id[target_id]
         merged = _merge_into_draft(target, row)
         db.flush()
         return ReconcileResult(

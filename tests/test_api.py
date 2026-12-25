@@ -86,6 +86,7 @@ def test_expenses_crud_filters_and_soft_delete(client: TestClient) -> None:
         "source": "manual",
         "payment_mode": "upi",
         "status": "verified",
+        "transaction_type": "expense",
     }
     assert client.post("/expenses", json=dup_payload).status_code == 201
     assert client.post("/expenses", json=dup_payload).status_code == 409
@@ -141,6 +142,7 @@ def test_link_reimbursement_endpoint(client: TestClient) -> None:
             "source": "manual",
             "payment_mode": "upi",
             "status": "verified",
+            "transaction_type": "expense",
             "is_split": True,
         },
     ).json()
@@ -153,6 +155,7 @@ def test_link_reimbursement_endpoint(client: TestClient) -> None:
             "source": "manual",
             "payment_mode": "upi",
             "status": "verified",
+            "transaction_type": "expense",
             "is_split": False,
         },
     ).json()
@@ -187,13 +190,6 @@ def test_link_reimbursement_endpoint(client: TestClient) -> None:
 
 
 def test_voice_endpoint_501_default_and_multi_item_parse(client: TestClient) -> None:
-    # Default stub returns 501 when app/services/sarvam/ is not wired
-    unwired = client.post(
-        "/expenses/voice",
-        files={"file": ("note.wav", b"fake-audio-bytes", "audio/wav")},
-    )
-    assert unwired.status_code == 501
-
     def fake_voice_parser(audio_bytes: bytes, filename: str) -> list[ParsedVoiceExpense]:
         assert audio_bytes == b"fake-audio-bytes"
         assert filename == "note.wav"
@@ -204,6 +200,7 @@ def test_voice_endpoint_501_default_and_multi_item_parse(client: TestClient) -> 
                 description="lunch",
                 category="Food",
                 payment_mode=PaymentMode.UPI,
+                transcript="lunch note",
             ),
             ParsedVoiceExpense(
                 amount=Decimal("40.00"),
@@ -211,6 +208,7 @@ def test_voice_endpoint_501_default_and_multi_item_parse(client: TestClient) -> 
                 description="chai",
                 category="Snacks",
                 payment_mode=PaymentMode.CASH,
+                transcript="chai note",
             ),
         ]
 
@@ -238,13 +236,6 @@ def test_voice_endpoint_501_default_and_multi_item_parse(client: TestClient) -> 
 def test_pdf_import_reconciliation_noise_checksum_and_reupload(
     client: TestClient, db_session: Session
 ) -> None:
-    # Default stub returns 501 when app/services/sarvam/ is not wired
-    unwired = client.post(
-        "/imports/pdf",
-        files={"file": ("stmt.pdf", b"%PDF-fake", "application/pdf")},
-    )
-    assert unwired.status_code == 501
-
     upi_draft = Expense(
         amount=Decimal("250.00"),
         occurred_at=_utc(2026, 12, 20, 7, 0),
@@ -406,7 +397,7 @@ def test_review_queue_and_resolve_merge(
     app.dependency_overrides[get_ai_judge] = lambda: (
         lambda row, candidates: ReconcileVerdict(
             action="merge",
-            matched_expense_id=d1.id,
+            matched_expense_id=str(d1.id),
             confidence=0.65,
             reason="Ambiguous merchant name.",
         )

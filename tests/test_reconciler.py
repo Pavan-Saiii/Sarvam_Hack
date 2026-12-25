@@ -151,7 +151,7 @@ def test_two_identical_drafts_trigger_layer2_ai_judge_high_confidence_merge(
         called_with.append(len(candidates))
         return ReconcileVerdict(
             action="merge",
-            matched_expense_id=draft_evening.id,
+            matched_expense_id=str(draft_evening.id),
             confidence=0.95,
             reason="Timestamp and coffee shop match evening draft.",
         )
@@ -205,7 +205,7 @@ def test_low_confidence_verdict_lands_in_needs_review_without_mutating_drafts(
     ) -> ReconcileVerdict:
         return ReconcileVerdict(
             action="merge",
-            matched_expense_id=draft_1.id,
+            matched_expense_id=str(draft_1.id),
             confidence=0.72,
             reason="Ambiguous merchant name.",
         )
