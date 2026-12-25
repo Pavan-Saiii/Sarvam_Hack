@@ -14,6 +14,10 @@ from typing import List
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.services.sarvam import (
+    create_upload_url,
+    parse_document,
+    get_job_status,
+    get_job_results,
     parse_pdf_to_rows,
     transcribe_audio,
     parse_voice_expense,
@@ -25,33 +29,52 @@ from app.schemas.reconcile import ReconcileVerdict
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Smoke-test Sarvam wrappers")
-    parser.add_argument("--pdf", action="store_true", help="Run PDF parsing smoke test")
-    parser.add_argument("--audio", action="store_true", help="Run audio transcription + voice parsing smoke test")
+    parser.add_argument("--pdf", type=Path, help="Path to PDF file for live doc_ai parsing")
+    parser.add_argument("--audio", type=Path, help="Path to audio file for live transcription")
     args = parser.parse_args(argv)
 
     if args.pdf:
-        fake_payload = {
-            "data": [
-                {
-                    "amount": "120.00",
-                    "occurred_at": "2024-06-01T09:30:00+05:30",
-                    "description": "Grocery",
-                    "utr_id": None,
-                    "source": "pdf_phonepe",
-                    "payment_mode": "upi",
-                    "transaction_type": "expense",
-                    "raw_text": None,
-                }
-            ]
-        }
-        rows = parse_pdf_to_rows(fake_payload)
+        pdf_path = Path(args.pdf)
+        if not pdf_path.exists():
+            print(f"PDF file not found: {pdf_path}")
+            return 1
+        with open(pdf_path, "rb") as f:
+            file_bytes = f.read()
+        upload_resp = create_upload_url(filename=str(pdf_path.name))
+        upload_url = upload_resp.get("upload_url")
+        if not upload_url:
+            print("Could not obtain upload URL")
+            return 1
+        import requests
+        with open(pdf_path, "rb") as f:
+            files = {"file": (str(pdf_path), f.read(), "application/pdf")}
+            resp = requests.post(upload_url, files=files)
+            resp.raise_for_status()
+        parse_resp = parse_document(file=file_bytes)
+        job_id = parse_resp.get("job_id")
+        if not job_id:
+            print("No job_id in parse response")
+            return 1
+        import time
+        while True:
+            status = get_job_status(job_id=job_id)
+            if status.get("status") == "completed":
+                break
+            time.sleep(1)
+        results = get_job_results(job_id=job_id)
+        rows = parse_pdf_to_rows(results)
         print("Parsed PDF rows:")
         for r in rows:
             print(f"  {r}")
 
     if args.audio:
-        fake_audio = b"dummy audio bytes"
-        transcript, lang = transcribe_audio(fake_audio)
+        audio_path = Path(args.audio)
+        if not audio_path.exists():
+            print(f"Audio file not found: {audio_path}")
+            return 1
+        with open(audio_path, "rb") as f:
+            file_bytes = f.read()
+        transcript, lang = transcribe_audio(file_bytes)
         print(f"Transcript: {transcript!r}, language: {lang!r}")
         voice = parse_voice_expense(transcript)
         print(f"Parsed voice expense: {voice}")

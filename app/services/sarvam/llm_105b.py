@@ -1,7 +1,8 @@
 import json
 import re
+from decimal import Decimal
 from typing import List
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sarvamai import SarvamAI
 from app.services.sarvam.client import get_sarvam_client
 from app.schemas.expense import ParsedPdfRow, ParsedVoiceExpense
@@ -26,7 +27,10 @@ class _LLM105BClient:
         raw = message.content
         if raw is None:
             raw = ""
-        return json.loads(raw)
+        # Strip markdown code fences
+        raw = re.sub(r'^```(?:json)?\s*', '', raw, flags=re.MULTILINE)
+        raw = re.sub(r'\s*```\s*$', '', raw, flags=re.MULTILINE)
+        return json.loads(raw, parse_float=Decimal)
 def parse_voice_expense(transcript: str, detected_language: str | None = None) -> ParsedVoiceExpense:
     client = _LLM105BClient()
     messages = [
@@ -44,11 +48,13 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
         },
     ]
     raw = client._call(messages)
+    raw.setdefault("transcript", transcript)
+    raw.setdefault("detected_language", detected_language)
     return ParsedVoiceExpense(**raw)
 def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> ReconcileVerdict:
     client = _LLM105BClient()
     payload = {
-        "pdf_row": pdf_row.model_dump(),
+        "pdf_row": pdf_row.model_dump(mode="json"),
         "candidates": candidates,
     }
     messages = [
@@ -62,11 +68,11 @@ def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> Recon
         },
         {
             "role": "user",
-            "content": str(payload),
+            "content": json.dumps({"pdf_row": pdf_row.model_dump(mode="json"), "candidates": candidates}, default=str),
         },
     ]
     try:
         raw = client._call(messages)
-    except Exception:
+    except (json.JSONDecodeError, ValidationError, ValueError):
         return ReconcileVerdict(action="ask_user", matched_expense_id=None, confidence=0.0, reason="LLM returned malformed JSON")
     return ReconcileVerdict(**raw)
