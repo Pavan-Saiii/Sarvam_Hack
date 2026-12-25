@@ -13,9 +13,10 @@ def transcribe_audio(
         mode=mode,
         model="saaras:v3",
     )
-    transcript = getattr(resp, "text", str(resp))
-    detected_language = getattr(resp, "language", None)
+    transcript = resp.transcript
+    detected_language = resp.language_code
     return transcript, detected_language
+
 def translate_audio(
     file: bytes | str,
     prompt: str | None = None,
@@ -25,6 +26,6 @@ def translate_audio(
         file=file,
         prompt=prompt,
     )
-    transcript = getattr(resp, "text", str(resp))
-    detected_language = getattr(resp, "language", None)
+    transcript = resp.transcript
+    detected_language = resp.language_code
     return transcript, detected_language

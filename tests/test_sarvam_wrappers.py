@@ -37,6 +37,28 @@ def test_parse_voice_expense_returns_decimal_and_utc():
     assert result.description == "Lunch"
 
 
+def test_parse_voice_expense_normalizes_none_description_and_upi():
+    mock_client = MagicMock()
+    mock_message = MagicMock()
+    # LLM returns description: None and payment_mode: "UPI" (uppercase)
+    mock_message.content = (
+        '{"amount": "75.00", "occurred_at": "2024-06-01T12:00:00+05:30", '
+        '"description": null, "category": "Transport", "payment_mode": "UPI", '
+        '"is_split": false, "transcript": "auto fare", "detected_language": "en"}'
+    )
+    mock_choice = MagicMock()
+    mock_choice.message = mock_message
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client.chat.completions.return_value = mock_response
+    with patch("app.services.sarvam.llm_105b.get_sarvam_client", return_value=mock_client):
+        result = parse_voice_expense("auto fare")
+    assert isinstance(result, ParsedVoiceExpense)
+    assert result.description == "auto fare"
+    assert result.payment_mode == "upi"
+    assert result.category == "Transport"
+
+
 def test_judge_reconciliation_valid():
     mock_client = MagicMock()
     mock_message = MagicMock()
@@ -93,7 +115,7 @@ def test_judge_reconciliation_malformed_json():
 
 def test_transcribe_audio_calls_saaras():
     mock_client = MagicMock()
-    mock_transcript = MagicMock(text="transcript here", language="en-IN")
+    mock_transcript = MagicMock(transcript="transcript here", language_code="en-IN")
     mock_client.speech_to_text.transcribe.return_value = mock_transcript
     with patch("app.services.sarvam.saaras.get_sarvam_client", return_value=mock_client):
         transcript, lang = transcribe_audio(b"audio data")

@@ -38,34 +38,40 @@ def main(argv: List[str] | None = None) -> int:
         if not pdf_path.exists():
             print(f"PDF file not found: {pdf_path}")
             return 1
-        with open(pdf_path, "rb") as f:
-            file_bytes = f.read()
-        upload_resp = create_upload_url(filename=str(pdf_path.name))
-        upload_url = upload_resp.get("upload_url")
-        if not upload_url:
-            print("Could not obtain upload URL")
+        try:
+            with open(pdf_path, "rb") as f:
+                file_bytes = f.read()
+            upload_resp = create_upload_url(filename=str(pdf_path.name))
+            upload_url = upload_resp.get("url")
+            if not upload_url:
+                print(f"Could not obtain upload URL. Raw response: {upload_resp}")
+                return 1
+            import requests
+            with open(pdf_path, "rb") as f:
+                files = {"file": (str(pdf_path), f.read(), "application/pdf")}
+                resp = requests.post(upload_url, files=files)
+                resp.raise_for_status()
+            parse_resp = parse_document(file=file_bytes)
+            job_id = parse_resp.get("job_id")
+            if not job_id:
+                print("No job_id in parse response")
+                return 1
+            import time
+            while True:
+                status = get_job_status(job_id=job_id)
+                if status.get("status") == "completed":
+                    break
+                time.sleep(1)
+            results = get_job_results(job_id=job_id)
+            rows = parse_pdf_to_rows(results)
+            print("Parsed PDF rows:")
+            for r in rows:
+                print(f"  {r}")
+        except Exception as e:
+            print(f"PDF processing failed: {e}")
+            import traceback
+            traceback.print_exc()
             return 1
-        import requests
-        with open(pdf_path, "rb") as f:
-            files = {"file": (str(pdf_path), f.read(), "application/pdf")}
-            resp = requests.post(upload_url, files=files)
-            resp.raise_for_status()
-        parse_resp = parse_document(file=file_bytes)
-        job_id = parse_resp.get("job_id")
-        if not job_id:
-            print("No job_id in parse response")
-            return 1
-        import time
-        while True:
-            status = get_job_status(job_id=job_id)
-            if status.get("status") == "completed":
-                break
-            time.sleep(1)
-        results = get_job_results(job_id=job_id)
-        rows = parse_pdf_to_rows(results)
-        print("Parsed PDF rows:")
-        for r in rows:
-            print(f"  {r}")
 
     if args.audio:
         audio_path = Path(args.audio)

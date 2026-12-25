@@ -48,6 +48,12 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
         },
     ]
     raw = client._call(messages)
+    if not raw.get("description"):
+        raw["description"] = transcript or "Voice expense"
+    pm = str(raw.get("payment_mode") or "unknown").strip().lower()
+    if pm not in {"upi", "cash", "card", "unknown"}:
+        pm = "unknown"
+    raw["payment_mode"] = pm
     raw.setdefault("transcript", transcript)
     raw.setdefault("detected_language", detected_language)
     return ParsedVoiceExpense(**raw)
