@@ -3,8 +3,8 @@ from sarvamai import SarvamAI
 from app.services.sarvam.client import get_sarvam_client
 def transcribe_audio(
     file: bytes | str,
-    language_code: str = "en-IN",
-    mode: str = "transcribe",
+    language_code: str = "unknown",
+    mode: str = "translate",
 ) -> Tuple[str, str | None]:
     client = get_sarvam_client()
     resp = client.speech_to_text.transcribe(
