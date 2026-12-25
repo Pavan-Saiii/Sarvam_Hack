@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -6,6 +8,7 @@ from app.api.deps import PdfParser, get_ai_judge, get_pdf_parser
 from app.db.session import get_db
 from app.services.pdf_ingestion import PdfIngestionSummary, ingest_pdf_rows
 from app.services.reconciler import AiJudge
+from app.services.sarvam import DocumentAIError, SarvamServiceError
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -25,7 +28,20 @@ async def import_pdf(
             detail="Uploaded PDF file is empty.",
         )
 
-    batch = pdf_parser(file_bytes, file.filename or "statement.pdf")
+    try:
+        batch = await asyncio.to_thread(
+            pdf_parser, file_bytes, file.filename or "statement.pdf"
+        )
+    except DocumentAIError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Document AI processing failed: {exc}",
+        ) from exc
+    except SarvamServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Upstream Sarvam AI service error: {exc}",
+        ) from exc
 
     try:
         summary = ingest_pdf_rows(

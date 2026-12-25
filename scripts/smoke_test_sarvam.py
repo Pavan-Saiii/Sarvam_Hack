@@ -3,28 +3,32 @@
 
 Run with --pdf and/or --audio. Calls real service wrappers (no mocks).
 """
-import sys
 import argparse
+import sys
+import time
+import traceback
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import List
 
+import httpx
+
 # Ensure repo root is on path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app.schemas.ingestion import ParsedPdfRow
 from app.services.sarvam import (
     create_upload_url,
-    parse_document,
-    get_job_status,
+    extract_statement_total_debits,
     get_job_results,
-    parse_pdf_to_rows,
-    transcribe_audio,
-    parse_voice_expense,
+    get_job_status,
     judge_reconciliation,
+    parse_document,
+    parse_pdf_to_rows,
+    parse_voice_expenses,
+    transcribe_audio,
 )
-from app.schemas.expense import ParsedPdfRow
-from app.schemas.reconcile import ReconcileVerdict
 
 
 def main(argv: List[str] | None = None) -> int:
@@ -43,40 +47,44 @@ def main(argv: List[str] | None = None) -> int:
                 file_bytes = f.read()
             upload_resp = create_upload_url(filename=str(pdf_path.name))
             upload_url = upload_resp.get("url")
-            if not upload_url:
-                print(f"Could not obtain upload URL. Raw response: {upload_resp}")
+            upload_id = upload_resp.get("upload_id")
+            upload_method = upload_resp.get("method", "PUT")
+            upload_headers = upload_resp.get("headers") or {"Content-Type": "application/pdf"}
+            if not upload_url or not upload_id:
+                print(f"Could not obtain upload URL/ID. Raw response: {upload_resp}")
                 return 1
-            import requests
-            resp = requests.put(
+            resp = httpx.request(
+                upload_method,
                 upload_url,
-                data=file_bytes,
-                headers={"Content-Type": "application/pdf"},
-                timeout=60,
+                content=file_bytes,
+                headers=upload_headers,
+                timeout=60.0,
             )
             resp.raise_for_status()
-            parse_resp = parse_document(file=file_bytes)
+            parse_resp = parse_document(upload_ids=upload_id)
             job_id = parse_resp.get("job_id")
             if not job_id:
                 print("No job_id in parse response")
                 return 1
-            import time
             for _ in range(60):
                 status = get_job_status(job_id=job_id)
-                if status.get("status") == "completed":
+                state = str(status.get("status", "")).lower()
+                if state in ("completed", "partially_completed"):
                     break
-                if status.get("status") in ("failed", "error"):
-                    raise RuntimeError(f"Job failed with status: {status.get('status')}")
+                if state in ("failed", "rejected", "error"):
+                    raise RuntimeError(f"Job failed with status: {state}")
                 time.sleep(1)
             else:
                 raise RuntimeError("Job polling timed out after 60 iterations")
             results = get_job_results(job_id=job_id)
             rows = parse_pdf_to_rows(results)
+            total_debits = extract_statement_total_debits(results)
+            print(f"Statement total debits: {total_debits}")
             print("Parsed PDF rows:")
             for r in rows:
                 print(f"  {r}")
         except Exception as e:
             print(f"PDF processing failed: {e}")
-            import traceback
             traceback.print_exc()
             return 1
 
@@ -87,10 +95,10 @@ def main(argv: List[str] | None = None) -> int:
             return 1
         with open(audio_path, "rb") as f:
             file_bytes = f.read()
-        transcript, lang = transcribe_audio(file_bytes)
+        transcript, lang = transcribe_audio((audio_path.name, file_bytes))
         print(f"Transcript: {transcript!r}, language: {lang!r}")
-        voice = parse_voice_expense(transcript, detected_language=lang)
-        print(f"Parsed voice expense: {voice}")
+        voices = parse_voice_expenses(transcript, detected_language=lang)
+        print(f"Parsed voice expenses: {voices}")
 
     # Fake 1-row PDF + 2-candidate payload for judge_reconciliation
     pdf_row = ParsedPdfRow(
@@ -103,7 +111,26 @@ def main(argv: List[str] | None = None) -> int:
         transaction_type="expense",
         raw_text=None,
     )
-    candidates = [{"id": 1, "amount": Decimal("50.00"), "status": "draft"}, {"id": 2, "amount": Decimal("50.00"), "status": "verified"}]
+    candidates = [
+        {
+            "id": "550e8400-e29b-41d4-a716-446655440000",
+            "amount": Decimal("50.00"),
+            "description": "Test draft",
+            "occurred_at": "2024-06-01T09:50:00+00:00",
+            "category": "Food",
+            "payment_mode": "upi",
+            "status": "draft",
+        },
+        {
+            "id": "660e8400-e29b-41d4-a716-446655440001",
+            "amount": Decimal("50.00"),
+            "description": "Other draft",
+            "occurred_at": "2024-06-01T11:00:00+00:00",
+            "category": "Snacks",
+            "payment_mode": "upi",
+            "status": "draft",
+        },
+    ]
     verdict = judge_reconciliation(pdf_row, candidates)
     print(f"Judge verdict: action={verdict.action}, confidence={verdict.confidence}, reason={verdict.reason}")
 

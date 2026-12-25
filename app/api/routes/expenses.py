@@ -1,4 +1,5 @@
 from datetime import date
+from typing import NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -13,6 +14,7 @@ from app.core.timezone import ist_day_bounds, now_utc
 from app.db.models import Expense, ExpenseStatus, PaymentMode, TransactionType
 from app.db.session import get_db
 from app.schemas.expense import ExpenseCreate, ExpenseResponse, ExpenseUpdate
+from app.services.sarvam import LLMParseError, SarvamServiceError
 from app.services.splits import link_reimbursement
 
 router = APIRouter(prefix="/expenses", tags=["expenses"])
@@ -22,6 +24,7 @@ _NON_NULLABLE_UPDATE_FIELDS = frozenset(
         "amount",
         "occurred_at",
         "description",
+        "source",
         "payment_mode",
         "status",
         "is_deleted",
@@ -34,6 +37,40 @@ _ENUM_FIELDS = frozenset({"payment_mode", "status", "transaction_type"})
 
 class LinkReimbursementRequest(BaseModel):
     reimbursement_id: UUID
+
+
+def _raise_for_integrity_error(exc: IntegrityError) -> NoReturn:
+    """Translate PostgreSQL integrity violations into accurate HTTP status codes."""
+    orig = exc.orig
+    pgcode = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    diag = getattr(orig, "diag", None)
+    constraint_name = (getattr(diag, "constraint_name", None) or "").lower()
+    err_text = str(orig or exc).lower()
+
+    if (
+        pgcode == "23505"
+        or "ix_expenses_utr_id_active_unique" in constraint_name
+        or "ix_expenses_utr_id_active_unique" in err_text
+    ):
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail="An active expense with this utr_id already exists.",
+        ) from exc
+
+    if (
+        pgcode == "23503"
+        or "parent_transaction_id" in constraint_name
+        or "parent_transaction_id" in err_text
+    ):
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="Referenced parent_transaction_id does not exist.",
+        ) from exc
+
+    raise HTTPException(
+        status_code=http_status.HTTP_400_BAD_REQUEST,
+        detail="Database integrity constraint violated.",
+    ) from exc
 
 
 @router.post(
@@ -65,10 +102,7 @@ def create_expense(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT,
-            detail="An active expense with this utr_id already exists.",
-        ) from exc
+        _raise_for_integrity_error(exc)
 
     db.refresh(expense)
     return expense
@@ -92,7 +126,19 @@ async def create_expenses_from_voice(
             detail="Uploaded audio file is empty.",
         )
 
-    parsed_items = voice_parser(audio_bytes, file.filename or "audio.wav")
+    try:
+        parsed_items = voice_parser(audio_bytes, file.filename or "audio.wav")
+    except LLMParseError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Could not parse expense details from voice note: {exc}",
+        ) from exc
+    except SarvamServiceError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY,
+            detail=f"Upstream Sarvam AI service error: {exc}",
+        ) from exc
+
     expenses = [
         Expense(
             amount=item.amount,
@@ -179,10 +225,7 @@ def update_expense(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT,
-            detail="An active expense with this utr_id already exists.",
-        ) from exc
+        _raise_for_integrity_error(exc)
 
     db.refresh(expense)
     return expense

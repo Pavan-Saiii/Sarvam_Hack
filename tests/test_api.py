@@ -1,7 +1,7 @@
 from collections.abc import Generator
 from datetime import datetime, timezone
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +15,7 @@ from app.main import app
 from app.schemas.ingestion import ParsedPdfRow, ParsedVoiceExpense
 from app.schemas.reconcile import ReconcileVerdict
 from app.services.pdf_ingestion import ParsedPdfBatch
+from app.services.sarvam import DocumentAIError, LLMParseError, SarvamAPIError
 
 
 def _utc(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
@@ -122,6 +123,13 @@ def test_expenses_crud_filters_and_soft_delete(client: TestClient) -> None:
     assert patch_resp.json()["description"] == "team dinner"
     assert patch_resp.json()["category"] == "Dining"
 
+    # PATCH non-nullable source with null -> 400
+    null_source_resp = client.patch(
+        f"/expenses/{upi_id}",
+        json={"source": None},
+    )
+    assert null_source_resp.status_code == 400
+
     # PATCH soft-delete
     del_resp = client.patch(f"/expenses/{cash_id}", json={"is_deleted": True})
     assert del_resp.status_code == 200
@@ -189,7 +197,7 @@ def test_link_reimbursement_endpoint(client: TestClient) -> None:
     assert ok.json()["parent_transaction_id"] == dinner["id"]
 
 
-def test_voice_endpoint_501_default_and_multi_item_parse(client: TestClient) -> None:
+def test_voice_endpoint_empty_upload_and_multi_item_parse(client: TestClient) -> None:
     def fake_voice_parser(audio_bytes: bytes, filename: str) -> list[ParsedVoiceExpense]:
         assert audio_bytes == b"fake-audio-bytes"
         assert filename == "note.wav"
@@ -475,7 +483,7 @@ def test_review_resolve_keep_both(
     app.dependency_overrides[get_pdf_parser] = lambda: (
         lambda data, filename: batch
     )
-    # get_ai_judge defaults to None -> collision goes cleanly to needs_review
+    app.dependency_overrides[get_ai_judge] = lambda: None
     imp = client.post(
         "/imports/pdf",
         files={"file": ("keep.pdf", b"%PDF-fake", "application/pdf")},
@@ -598,3 +606,99 @@ def test_analytics_summary_endpoint(
     ]
     parsed_vt = datetime.fromisoformat(data["verified_through"])
     assert parsed_vt == latest_pdf_ts
+
+
+def test_voice_and_pdf_routes_map_sarvam_errors_to_http_status(client: TestClient) -> None:
+    def fail_voice_parse(audio_bytes: bytes, filename: str) -> list[ParsedVoiceExpense]:
+        raise LLMParseError("malformed JSON")
+
+    app.dependency_overrides[get_voice_parser] = lambda: fail_voice_parse
+    resp_422 = client.post(
+        "/expenses/voice",
+        files={"file": ("note.wav", b"fake-audio", "audio/wav")},
+    )
+    assert resp_422.status_code == 422
+
+    def fail_voice_upstream(audio_bytes: bytes, filename: str) -> list[ParsedVoiceExpense]:
+        raise SarvamAPIError("upstream 503")
+
+    app.dependency_overrides[get_voice_parser] = lambda: fail_voice_upstream
+    resp_502_voice = client.post(
+        "/expenses/voice",
+        files={"file": ("note.wav", b"fake-audio", "audio/wav")},
+    )
+    assert resp_502_voice.status_code == 502
+
+    def fail_pdf(data: bytes, filename: str) -> ParsedPdfBatch:
+        raise DocumentAIError("job failed")
+
+    app.dependency_overrides[get_pdf_parser] = lambda: fail_pdf
+    resp_502_pdf = client.post(
+        "/imports/pdf",
+        files={"file": ("stmt.pdf", b"%PDF-fake", "application/pdf")},
+    )
+    assert resp_502_pdf.status_code == 502
+
+
+def test_expense_fk_integrity_error_and_max_length_validation(client: TestClient) -> None:
+    missing_parent = str(uuid4())
+    fk_resp = client.post(
+        "/expenses",
+        json={
+            "amount": "120.00",
+            "occurred_at": _utc(2026, 12, 20, 10, 0).isoformat(),
+            "description": "Reimbursement with invalid parent",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "reimbursement",
+            "parent_transaction_id": missing_parent,
+        },
+    )
+    assert fk_resp.status_code == 400
+    assert "parent_transaction_id" in fk_resp.json()["detail"]
+
+    # Valid expense for PATCH checks
+    created = client.post(
+        "/expenses",
+        json={
+            "amount": "80.00",
+            "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+            "description": "Snacks",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    assert created.status_code == 201
+    exp_id = created.json()["id"]
+
+    patch_fk = client.patch(
+        f"/expenses/{exp_id}",
+        json={"parent_transaction_id": missing_parent},
+    )
+    assert patch_fk.status_code == 400
+    assert "parent_transaction_id" in patch_fk.json()["detail"]
+
+    # max_length checks -> 422
+    long_cat = client.post(
+        "/expenses",
+        json={
+            "amount": "50.00",
+            "occurred_at": _utc(2026, 12, 20, 12, 0).isoformat(),
+            "description": "Long category",
+            "category": "x" * 101,
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    assert long_cat.status_code == 422
+
+    long_utr = client.patch(f"/expenses/{exp_id}", json={"utr_id": "u" * 101})
+    assert long_utr.status_code == 422
+
+    long_src = client.patch(f"/expenses/{exp_id}", json={"source": "s" * 51})
+    assert long_src.status_code == 422
