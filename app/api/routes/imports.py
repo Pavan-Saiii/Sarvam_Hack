@@ -1,0 +1,45 @@
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.api.deps import PdfParser, get_ai_judge, get_pdf_parser
+from app.db.session import get_db
+from app.services.pdf_ingestion import PdfIngestionSummary, ingest_pdf_rows
+from app.services.reconciler import AiJudge
+
+router = APIRouter(prefix="/imports", tags=["imports"])
+
+
+@router.post("/pdf", response_model=PdfIngestionSummary)
+async def import_pdf(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    pdf_parser: PdfParser = Depends(get_pdf_parser),
+    ai_judge: AiJudge | None = Depends(get_ai_judge),
+) -> PdfIngestionSummary:
+    """Upload a PhonePe/bank PDF statement and run 3-layer reconciliation."""
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded PDF file is empty.",
+        )
+
+    batch = pdf_parser(file_bytes, file.filename or "statement.pdf")
+
+    try:
+        summary = ingest_pdf_rows(
+            db,
+            batch.rows,
+            statement_total_debits=batch.statement_total_debits,
+            ai_judge=ai_judge,
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Duplicate UTR conflict while importing PDF transactions.",
+        ) from exc
+
+    return summary
