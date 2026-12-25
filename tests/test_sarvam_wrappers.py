@@ -214,3 +214,37 @@ def test_judge_reconciliation_missing_keys():
         verdict = judge_reconciliation(pdf_row, [{"id": 1}])
     assert verdict.action == "ask_user"
     assert verdict.confidence == 0.0
+
+def test_parse_pdf_to_rows_html_table():
+    raw_result = {
+        "documents": [
+            {
+                "pages": [
+                    {
+                        "blocks": [
+                            {
+                                "text": (
+                                    '<table border="1">'
+                                    '<thead><tr><th>Date</th><th>Transaction Details</th><th>Type</th><th>Amount</th></tr></thead> '
+                                    '<tbody><tr><td>25 Nov, 2026</td><td>Paid to Rahul via UPI UTR No:123456789012</td><td>DEBIT</td><td>₹500.00</td></tr>'
+                                    '</tbody></table>'
+                                )
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+    result_rows = parse_pdf_to_rows(raw_result)
+    assert len(result_rows) == 1
+    row = result_rows[0]
+    assert isinstance(row.amount, Decimal)
+    assert row.amount == Decimal("500.00")
+    assert row.occurred_at.tzinfo is not None
+    assert row.occurred_at.utcoffset() is not None
+    assert row.description == "Paid to Rahul via UPI"
+    assert row.utr_id == "123456789012"
+    assert row.transaction_type == "expense"
+    assert row.payment_mode == "upi"
+    assert row.raw_text is not None
