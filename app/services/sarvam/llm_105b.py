@@ -30,6 +30,7 @@ class _LLM105BClient:
         # Strip markdown code fences
         raw = re.sub(r'^```(?:json)?\s*', '', raw, flags=re.MULTILINE)
         raw = re.sub(r'\s*```\s*$', '', raw, flags=re.MULTILINE)
+        self._last_raw_content = raw
         return json.loads(raw, parse_float=Decimal)
 def parse_voice_expense(transcript: str, detected_language: str | None = None) -> ParsedVoiceExpense:
     client = _LLM105BClient()
@@ -81,6 +82,7 @@ def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> Recon
     ]
     try:
         raw = client._call(messages)
-    except (json.JSONDecodeError, ValidationError, ValueError):
-        return ReconcileVerdict(action="ask_user", matched_expense_id=None, confidence=0.0, reason="LLM returned malformed JSON")
+    except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+        print(f"Raw LLM content: {client._last_raw_content}")
+        return ReconcileVerdict(action="ask_user", matched_expense_id=None, confidence=0.0, reason=f"LLM parse/validation error: {exc}")
     return ReconcileVerdict(**raw)

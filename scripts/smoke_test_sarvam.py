@@ -66,6 +66,9 @@ def main(argv: List[str] | None = None) -> int:
                     break
                 time.sleep(1)
             results = get_job_results(job_id=job_id)
+            print(f"results type: {type(results)}")
+            print(f"results keys: {list(results.keys()) if isinstance(results, dict) else 'N/A'}")
+            print(f"results preview: {str(results)[:500]}")
             rows = parse_pdf_to_rows(results)
             print("Parsed PDF rows:")
             for r in rows:
@@ -85,7 +88,7 @@ def main(argv: List[str] | None = None) -> int:
             file_bytes = f.read()
         transcript, lang = transcribe_audio(file_bytes)
         print(f"Transcript: {transcript!r}, language: {lang!r}")
-        voice = parse_voice_expense(transcript)
+        voice = parse_voice_expense(transcript, detected_language=lang)
         print(f"Parsed voice expense: {voice}")
 
     # Fake 1-row PDF + 2-candidate payload for judge_reconciliation
