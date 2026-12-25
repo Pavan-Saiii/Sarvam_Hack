@@ -4,6 +4,23 @@ from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.db.models import ExpenseStatus, PaymentMode, TransactionType
+
+
+def _ensure_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("occurred_at must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+def _normalize_utr(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
 class ParsedPdfRow(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     amount: Decimal = Field(..., gt=Decimal("0"), max_digits=12, decimal_places=2)
@@ -31,7 +48,7 @@ class ParsedVoiceExpense(BaseModel):
     payment_mode: PaymentMode = PaymentMode.UPI
     is_split: bool = False
     transaction_type: TransactionType = TransactionType.EXPENSE
-    transcript: str
+    transcript: str | None = None
     detected_language: str | None = None
     @field_validator("occurred_at")
     @classmethod
@@ -47,15 +64,17 @@ class ExpenseCreate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     amount: Decimal = Field(..., gt=Decimal("0"), max_digits=12, decimal_places=2)
     occurred_at: datetime
-    description: str
+    description: str = ""
+    payment_mode: PaymentMode = PaymentMode.UPI
+    status: ExpenseStatus = ExpenseStatus.DRAFT
+    transaction_type: TransactionType = TransactionType.EXPENSE
     category: str | None = None
     utr_id: str | None = Field(default=None, max_length=100)
     source: str = Field(default="manual", max_length=50)
-    payment_mode: PaymentMode
-    status: ExpenseStatus
-    transaction_type: TransactionType
     is_split: bool = False
     parent_transaction_id: UUID | None = None
+    _validate_occurred_at = field_validator("occurred_at")(_ensure_utc)
+    _validate_utr_id = field_validator("utr_id")(_normalize_utr)
 
 
 class ExpenseResponse(BaseModel):
@@ -67,20 +86,20 @@ class ExpenseResponse(BaseModel):
     category: str | None = None
     utr_id: str | None = None
     source: str
-    payment_mode: str
-    status: str
+    payment_mode: PaymentMode
+    status: ExpenseStatus
     is_deleted: bool
-    transaction_type: str
+    transaction_type: TransactionType
     is_split: bool
     parent_transaction_id: UUID | None = None
 
 
 class ExpenseUpdate(BaseModel):
     model_config = ConfigDict()
-    amount: Decimal | None = None
+    amount: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=12, decimal_places=2)
+    category: str | None = Field(default=None, max_length=100)
     occurred_at: datetime | None = None
     description: str | None = None
-    category: str | None = None
     utr_id: str | None = None
     source: str | None = None
     payment_mode: PaymentMode | None = None
@@ -89,3 +108,5 @@ class ExpenseUpdate(BaseModel):
     is_split: bool | None = None
     parent_transaction_id: UUID | None = None
     is_deleted: bool | None = None
+    _validate_occurred_at = field_validator("occurred_at")(_ensure_utc)
+    _validate_utr_id = field_validator("utr_id")(_normalize_utr)

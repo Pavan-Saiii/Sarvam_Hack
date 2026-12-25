@@ -155,7 +155,10 @@ def reconcile_pdf_row(
     # Step 4: Layer 2 / Layer 3 resolution
     target_id = verdict.matched_expense_id
     if isinstance(target_id, str):
-        target_id = UUID(target_id)
+        try:
+            target_id = UUID(target_id)
+        except ValueError:
+            target_id = None
     if (
         verdict.action == "merge"
         and verdict.confidence >= AUTO_RESOLVE_CONFIDENCE
