@@ -38,4 +38,6 @@ class ParsedVoiceExpense(BaseModel):
     def ensure_utc(cls, v: datetime | None) -> datetime | None:
         if v is not None and (v.tzinfo is None or v.utcoffset() is None):
             raise ValueError("occurred_at must be timezone-aware")
+        if v is not None:
+            return v.astimezone(timezone.utc)
         return v

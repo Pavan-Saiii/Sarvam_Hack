@@ -60,15 +60,22 @@ def main(argv: List[str] | None = None) -> int:
                 print("No job_id in parse response")
                 return 1
             import time
-            while True:
+            for _ in range(60):
                 status = get_job_status(job_id=job_id)
                 if status.get("status") == "completed":
                     break
+                if status.get("status") in ("failed", "error"):
+                    raise RuntimeError(f"Job failed with status: {status.get('status')}")
                 time.sleep(1)
+            else:
+                raise RuntimeError("Job polling timed out after 60 iterations")
             results = get_job_results(job_id=job_id)
             print(f"results type: {type(results)}")
             print(f"results keys: {list(results.keys()) if isinstance(results, dict) else 'N/A'}")
             print(f"results preview: {str(results)[:500]}")
+            if results.get("documents") and results["documents"] and results["documents"][0].get("pages") and results["documents"][0]["pages"] and results["documents"][0]["pages"][0]:
+                print(list(results["documents"][0]["pages"][0].keys()))
+                print(str(results["documents"][0]["pages"][0])[:800])
             rows = parse_pdf_to_rows(results)
             print("Parsed PDF rows:")
             for r in rows:

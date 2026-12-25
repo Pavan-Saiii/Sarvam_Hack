@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List
 from pydantic import BaseModel, ValidationError
@@ -40,7 +41,9 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
             "content": (
                 "You are a finance expense parser. "
                 "Extract amount, occurred_at, description, category, payment_mode, is_split, and detected_language "
-                "from the transcript. Return valid JSON matching the ParsedVoiceExpense schema."
+                "from the transcript. Return valid JSON matching the ParsedVoiceExpense schema. "
+                "If no date or time is mentioned in the transcript, return null for occurred_at. "
+                "Otherwise return an ISO-8601 timestamp with timezone offset (e.g. +05:30)."
             ),
         },
         {
@@ -49,6 +52,17 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
         },
     ]
     raw = client._call(messages)
+    occ = raw.get("occurred_at")
+    if isinstance(occ, str) and occ:
+        try:
+            dt = datetime.fromisoformat(occ)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            raw["occurred_at"] = dt.astimezone(timezone.utc)
+        except Exception:
+            raw["occurred_at"] = None
+    else:
+        raw["occurred_at"] = None
     if not raw.get("description"):
         raw["description"] = transcript or "Voice expense"
     pm = str(raw.get("payment_mode") or "unknown").strip().lower()
@@ -62,17 +76,11 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
     return ParsedVoiceExpense(**raw)
 def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> ReconcileVerdict:
     client = _LLM105BClient()
-    payload = {
-        "pdf_row": pdf_row.model_dump(mode="json"),
-        "candidates": candidates,
-    }
     messages = [
         {
             "role": "system",
             "content": (
-                "You are a reconciliation judge. "
-                "Given one PDF row and 1-3 SQL candidates, return a strict JSON object with keys: action, matched_expense_id, confidence, reason. "
-                "action must be one of merge, insert, ask_user."
+                'You are a reconciliation judge. Return ONLY a JSON object matching: {"action": "merge", "matched_expense_id": 1, "confidence": 0.92, "reason": "Same amount and timestamp within 24h"}. Do NOT echo the input pdf_row. action must be one of: merge, insert, ask_user.'
             ),
         },
         {
@@ -82,7 +90,7 @@ def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> Recon
     ]
     try:
         raw = client._call(messages)
+        return ReconcileVerdict(**raw)
     except (json.JSONDecodeError, ValidationError, ValueError) as exc:
         print(f"Raw LLM content: {client._last_raw_content}")
         return ReconcileVerdict(action="ask_user", matched_expense_id=None, confidence=0.0, reason=f"LLM parse/validation error: {exc}")
-    return ReconcileVerdict(**raw)

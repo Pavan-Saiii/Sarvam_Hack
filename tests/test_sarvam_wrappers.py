@@ -166,3 +166,51 @@ def test_parse_pdf_to_rows():
     assert isinstance(rows[0].amount, Decimal)
     assert rows[0].occurred_at.tzinfo is not None
     assert rows[0].occurred_at.utcoffset() is not None
+
+
+def test_parse_voice_expense_naive_date_to_utc():
+    mock_client = MagicMock()
+    mock_message = MagicMock()
+    mock_message.content = (
+        '{"amount": "100.00", "occurred_at": "2025-06-20", '
+        '"description": "Test", "category": "Test", "payment_mode": "upi", '
+        '"is_split": false, "transcript": "test", "detected_language": "en"}'
+    )
+    mock_choice = MagicMock()
+    mock_choice.message = mock_message
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client.chat.completions.return_value = mock_response
+    with patch("app.services.sarvam.llm_105b.get_sarvam_client", return_value=mock_client):
+        result = parse_voice_expense("test")
+    assert isinstance(result, ParsedVoiceExpense)
+    assert result.occurred_at.tzinfo is not None
+    assert result.occurred_at.utcoffset() is not None
+    assert result.occurred_at.year == 2025
+    assert result.occurred_at.month == 6
+    assert result.occurred_at.day == 20
+
+
+def test_judge_reconciliation_missing_keys():
+    mock_client = MagicMock()
+    mock_message = MagicMock()
+    mock_message.content = '{"foo": "bar"}'
+    mock_choice = MagicMock()
+    mock_choice.message = mock_message
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client.chat.completions.return_value = mock_response
+    pdf_row = ParsedPdfRow(
+        amount=Decimal("200.00"),
+        occurred_at=datetime(2024, 1, 15, 10, 0, tzinfo=timezone.utc),
+        description="Test",
+        utr_id=None,
+        source="pdf",
+        payment_mode="upi",
+        transaction_type="expense",
+        raw_text=None,
+    )
+    with patch("app.services.sarvam.llm_105b.get_sarvam_client", return_value=mock_client):
+        verdict = judge_reconciliation(pdf_row, [{"id": 1}])
+    assert verdict.action == "ask_user"
+    assert verdict.confidence == 0.0
