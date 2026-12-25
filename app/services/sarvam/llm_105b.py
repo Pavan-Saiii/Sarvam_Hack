@@ -76,6 +76,12 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
     return ParsedVoiceExpense(**raw)
 def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> ReconcileVerdict:
     client = _LLM105BClient()
+    user_content = (
+        "Compare the incoming PDF transaction row against the candidate drafts below "
+        "and decide whether to merge, insert, or ask_user.\n"
+        "Respond ONLY with a JSON object having keys: action, matched_expense_id, confidence, reason.\n\n"
+        f"PDF row and candidates:\n{json.dumps({'pdf_row': pdf_row.model_dump(mode='json'), 'candidates': candidates}, default=str)}"
+    )
     messages = [
         {
             "role": "system",
@@ -85,11 +91,11 @@ def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> Recon
         },
         {
             "role": "user",
-            "content": json.dumps({"pdf_row": pdf_row.model_dump(mode="json"), "candidates": candidates}, default=str),
+            "content": user_content,
         },
     ]
     try:
-        raw = client._call(messages)
+        raw = client._call(messages, temperature=0.0)
         return ReconcileVerdict(**raw)
     except (json.JSONDecodeError, ValidationError, ValueError) as exc:
         print(f"Raw LLM content: {client._last_raw_content}")
