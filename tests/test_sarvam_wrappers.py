@@ -59,6 +59,25 @@ def test_parse_voice_expense_normalizes_none_description_and_upi():
     assert result.category == "Transport"
 
 
+def test_parse_voice_expense_handles_empty_occurred_at():
+    mock_client = MagicMock()
+    mock_message = MagicMock()
+    mock_message.content = (
+        '{"amount": "100.00", "occurred_at": "", '
+        '"description": "Test", "category": "Test", "payment_mode": "upi", '
+        '"is_split": false, "transcript": "test", "detected_language": "en"}'
+    )
+    mock_choice = MagicMock()
+    mock_choice.message = mock_message
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+    mock_client.chat.completions.return_value = mock_response
+    with patch("app.services.sarvam.llm_105b.get_sarvam_client", return_value=mock_client):
+        result = parse_voice_expense("test")
+    assert isinstance(result, ParsedVoiceExpense)
+    assert result.occurred_at is None
+
+
 def test_judge_reconciliation_valid():
     mock_client = MagicMock()
     mock_message = MagicMock()

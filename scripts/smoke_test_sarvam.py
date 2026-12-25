@@ -47,10 +47,13 @@ def main(argv: List[str] | None = None) -> int:
                 print(f"Could not obtain upload URL. Raw response: {upload_resp}")
                 return 1
             import requests
-            with open(pdf_path, "rb") as f:
-                files = {"file": (str(pdf_path), f.read(), "application/pdf")}
-                resp = requests.post(upload_url, files=files)
-                resp.raise_for_status()
+            resp = requests.put(
+                upload_url,
+                data=file_bytes,
+                headers={"Content-Type": "application/pdf"},
+                timeout=60,
+            )
+            resp.raise_for_status()
             parse_resp = parse_document(file=file_bytes)
             job_id = parse_resp.get("job_id")
             if not job_id:

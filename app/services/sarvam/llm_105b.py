@@ -56,6 +56,8 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
     raw["payment_mode"] = pm
     raw.setdefault("transcript", transcript)
     raw.setdefault("detected_language", detected_language)
+    if not raw.get("occurred_at"):
+        raw["occurred_at"] = None
     return ParsedVoiceExpense(**raw)
 def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> ReconcileVerdict:
     client = _LLM105BClient()
