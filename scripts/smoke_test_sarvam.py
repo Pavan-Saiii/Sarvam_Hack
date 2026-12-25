@@ -76,6 +76,20 @@ def main(argv: List[str] | None = None) -> int:
             if results.get("documents") and results["documents"] and results["documents"][0].get("pages") and results["documents"][0]["pages"] and results["documents"][0]["pages"][0]:
                 print(list(results["documents"][0]["pages"][0].keys()))
                 print(str(results["documents"][0]["pages"][0])[:800])
+            # Debug: print first block containing "<table"
+            found = False
+            for doc in results.get("documents", []):
+                if found:
+                    break
+                for page in doc.get("pages", []):
+                    if found:
+                        break
+                    for block in page.get("blocks", []):
+                        text = block.get("text", "")
+                        if "<table" in text.lower():
+                            print(text[:1500])
+                            found = True
+                            break
             rows = parse_pdf_to_rows(results)
             print("Parsed PDF rows:")
             for r in rows:

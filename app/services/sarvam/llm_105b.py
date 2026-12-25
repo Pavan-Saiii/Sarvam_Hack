@@ -76,12 +76,15 @@ def parse_voice_expense(transcript: str, detected_language: str | None = None) -
     return ParsedVoiceExpense(**raw)
 def judge_reconciliation(pdf_row: ParsedPdfRow, candidates: List[dict]) -> ReconcileVerdict:
     client = _LLM105BClient()
-    user_content = (
-        "Compare the incoming PDF transaction row against the candidate drafts below "
-        "and decide whether to merge, insert, or ask_user.\n"
-        "Respond ONLY with a JSON object having keys: action, matched_expense_id, confidence, reason.\n\n"
-        f"PDF row and candidates:\n{json.dumps({'pdf_row': pdf_row.model_dump(mode='json'), 'candidates': candidates}, default=str)}"
-    )
+    lines = [f"Incoming PDF row:"]
+    lines.append(f"- amount: {pdf_row.amount}")
+    lines.append(f"- occurred_at: {pdf_row.occurred_at.isoformat()}")
+    lines.append(f"- description: {pdf_row.description}")
+    lines.append(f"- payment_mode: {pdf_row.payment_mode}")
+    lines.append("Candidates:")
+    for c in candidates:
+        lines.append(f"- id={c.get('id')}, amount={c.get('amount')}, status={c.get('status')}")
+    user_content = "\n".join(lines)
     messages = [
         {
             "role": "system",
