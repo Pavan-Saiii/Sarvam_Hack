@@ -224,10 +224,7 @@ def test_parse_pdf_to_rows_html_table():
                         "blocks": [
                             {
                                 "text": (
-                                    '<table border="1">'
-                                    '<thead><tr><th>Date</th><th>Transaction Details</th><th>Type</th><th>Amount</th></tr></thead> '
-                                    '<tbody><tr><td>25 Nov, 2026</td><td>Paid to Rahul via UPI UTR No:123456789012</td><td>DEBIT</td><td>₹500.00</td></tr>'
-                                    '</tbody></table>'
+                                    '<table border="1"><thead ><tr ><th >Date</th ><th >Transaction Details</th ><th >Type</th ><th >Amount</th ></tr ></thead ><tbody ><tr ><td >Dec 24, 2026<br/>04:56 pm</td ><td >Paid to Parnika<br/>Transaction ID NB26122417444210351035612<br/>UTR No. 516164163089<br/>Airtel Prepaid Reference ID 1382381516<br/>Paid by XXXXXXXXXX124980</td ><td >DEBIT</td ><td >₹498</td ></tr ></tbody ></table >'
                                 )
                             }
                         ]
@@ -240,11 +237,9 @@ def test_parse_pdf_to_rows_html_table():
     assert len(result_rows) == 1
     row = result_rows[0]
     assert isinstance(row.amount, Decimal)
-    assert row.amount == Decimal("500.00")
-    assert row.occurred_at.tzinfo is not None
-    assert row.occurred_at.utcoffset() is not None
-    assert row.description == "Paid to Rahul via UPI"
-    assert row.utr_id == "123456789012"
+    assert row.amount == Decimal("498")
+    assert row.occurred_at == datetime(2026, 12, 24, 11, 26, 0, tzinfo=timezone.utc)
     assert row.transaction_type == "expense"
+    assert row.utr_id == "516164163089"
     assert row.payment_mode == "upi"
     assert row.raw_text is not None

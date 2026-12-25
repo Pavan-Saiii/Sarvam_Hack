@@ -83,6 +83,12 @@ class _TableHTMLParser(HTMLParser):
         elif self._in_row and tag in ("td", "th"):
             self._in_cell = True
             self._current_cell = []
+        elif tag == "br" and self._in_cell:
+            self._current_cell.append("\n")
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "br" and self._in_cell:
+            self._current_cell.append("\n")
 
     def handle_endtag(self, tag):
         if tag == "table":
@@ -100,14 +106,18 @@ class _TableHTMLParser(HTMLParser):
             self._current_cell.append(data)
 
 def _parse_phonepe_date(text: str) -> datetime | None:
-    text = text.strip()
+    if not text:
+        return None
+    # Normalize whitespace: replace newlines/carriage returns with spaces, collapse multiple spaces
+    text = text.replace("\n", " ").replace("\r", " ")
+    text = " ".join(text.split())
+    # Ensure AM/PM are uppercase for strptime compatibility
+    text = text.replace("am", "AM").replace("pm", "PM")
     formats = [
-        "%d %b, %Y",
+        "%b %d, %Y %I:%M %p",
+        "%b %d, %Y",
         "%d %b, %Y %I:%M %p",
-        "%d %b, %Y %H:%M",
-        "%d %b %Y %H:%M",
-        "%d %b, %Y %H:%M:%S",
-        "%d %b %Y %H:%M:%S",
+        "%d %b, %Y",
     ]
     for fmt in formats:
         try:
@@ -117,13 +127,7 @@ def _parse_phonepe_date(text: str) -> datetime | None:
             return dt.astimezone(timezone.utc)
         except ValueError:
             continue
-    try:
-        dt = datetime.fromisoformat(text)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
-        return dt.astimezone(timezone.utc)
-    except ValueError:
-        return None
+    return None
 
 def _clean_amount(text: str) -> Decimal | None:
     if not text:
