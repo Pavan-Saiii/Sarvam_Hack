@@ -1,9 +1,14 @@
 from typing import Literal
+from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
 class ReconcileVerdict(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
     action: Literal["merge", "insert", "ask_user"]
-    matched_expense_id: int | str | None = None
+    matched_expense_id: UUID | None = None
     confidence: float = Field(..., ge=0.0, le=1.0)
     reason: str = Field(..., min_length=1)
 

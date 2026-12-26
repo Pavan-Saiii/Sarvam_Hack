@@ -1,68 +1,200 @@
 import re
-from datetime import datetime, timezone
+import time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
-from typing import List
 from io import BytesIO
-from zoneinfo import ZoneInfo
-from app.services.sarvam.client import get_sarvam_client
-from app.schemas.expense import ParsedPdfRow
+from typing import Any, List
 
-class DocumentAIError(Exception):
+import httpx
+from sarvamai.core.api_error import ApiError
+
+from app.core.timezone import IST, UTC
+from app.schemas.ingestion import ParsedPdfRow
+from app.services.sarvam.client import SarvamServiceError, get_sarvam_client
+
+_TERMINAL_SUCCESS_STATUSES = frozenset({"completed", "partially_completed"})
+_TERMINAL_FAILURE_STATUSES = frozenset({"failed", "rejected", "error"})
+
+_TOTAL_DEBITS_PATTERNS = (
+    re.compile(
+        r"total\s+debits?(?:\s+amount)?(?:\s*\(\d+\))?\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"total\s+paid(?:\s*\(\d+\))?\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"debits?\s*\(\d+\)\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+)
+
+
+class DocumentAIError(SarvamServiceError):
     pass
+
+
+def _normalize_doc_ai_files(
+    file: BytesIO | bytes | str | tuple | list,
+    filename: str | None = None,
+    content_type: str = "application/pdf",
+) -> list[Any]:
+    if isinstance(file, list):
+        return file
+    if isinstance(file, tuple):
+        return [file]
+    if filename:
+        return [(filename, file, content_type)]
+    return [file]
+
 
 def create_upload_url(filename: str, content_type: str = "application/pdf") -> dict:
     client = get_sarvam_client()
-    resp = client.doc_ai.create_upload_url(filename=filename, content_type=content_type)
+    try:
+        resp = client.doc_ai.create_upload_url(filename=filename, content_type=content_type)
+    except (ApiError, httpx.HTTPError) as exc:
+        raise DocumentAIError(f"Document AI create_upload_url failed: {exc}") from exc
     return resp.model_dump()
+
 
 def parse_document(
-    file: BytesIO | bytes | str,
+    file: BytesIO | bytes | str | tuple | list | None = None,
+    *,
+    filename: str | None = None,
+    upload_ids: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict:
+    if upload_ids is None and file is None:
+        raise ValueError("Either 'file' or 'upload_ids' must be provided.")
+    if upload_ids is not None and file is not None:
+        raise ValueError("Provide either 'file' or 'upload_ids', not both.")
+
     client = get_sarvam_client()
-    resp = client.doc_ai.parse(
-        file=file,
-        idempotency_key=idempotency_key,
-    )
+    kwargs: dict[str, Any] = {}
+    if idempotency_key is not None:
+        kwargs["idempotency_key"] = idempotency_key
+    if upload_ids is not None:
+        kwargs["upload_ids"] = upload_ids
+    else:
+        kwargs["file"] = _normalize_doc_ai_files(file, filename=filename)
+
+    try:
+        resp = client.doc_ai.parse(**kwargs)
+    except (ApiError, httpx.HTTPError) as exc:
+        raise DocumentAIError(f"Document AI parse failed: {exc}") from exc
     return resp.model_dump()
 
+
 def extract_document(
-    file: BytesIO | bytes | str,
+    file: BytesIO | bytes | str | tuple | list | None = None,
+    *,
+    filename: str | None = None,
+    upload_ids: str | None = None,
     idempotency_key: str | None = None,
     schema: str | None = None,
 ) -> dict:
+    if upload_ids is None and file is None:
+        raise ValueError("Either 'file' or 'upload_ids' must be provided.")
+    if upload_ids is not None and file is not None:
+        raise ValueError("Provide either 'file' or 'upload_ids', not both.")
+
     client = get_sarvam_client()
-    resp = client.doc_ai.extract(
-        file=file,
-        idempotency_key=idempotency_key,
-        schema=schema,
-    )
+    kwargs: dict[str, Any] = {}
+    if idempotency_key is not None:
+        kwargs["idempotency_key"] = idempotency_key
+    if schema is not None:
+        kwargs["schema"] = schema
+    if upload_ids is not None:
+        kwargs["upload_ids"] = upload_ids
+    else:
+        kwargs["file"] = _normalize_doc_ai_files(file, filename=filename)
+
+    try:
+        resp = client.doc_ai.extract(**kwargs)
+    except (ApiError, httpx.HTTPError) as exc:
+        raise DocumentAIError(f"Document AI extract failed: {exc}") from exc
     return resp.model_dump()
+
 
 def get_job_status(job_id: str, run_id: str | None = None) -> dict:
     client = get_sarvam_client()
-    resp = client.doc_ai.get_status(job_id=job_id, run_id=run_id)
+    try:
+        resp = client.doc_ai.get_status(job_id=job_id, run_id=run_id)
+    except (ApiError, httpx.HTTPError) as exc:
+        raise DocumentAIError(f"Document AI get_status failed: {exc}") from exc
     return resp.model_dump()
+
 
 def get_job_results(
     job_id: str,
     format: str = "json",
-    include: str = "details",
+    include: str | None = None,
     limit: int | None = None,
     cursor: str | None = None,
     run_id: str | None = None,
 ) -> dict:
     client = get_sarvam_client()
-    resp = client.doc_ai.get_results(
-        job_id=job_id,
-        format=format,
-        include=include,
-        limit=limit,
-        cursor=cursor,
-        run_id=run_id,
-    )
+    try:
+        resp = client.doc_ai.get_results(
+            job_id=job_id,
+            format=format,
+            include=include,
+            limit=limit,
+            cursor=cursor,
+            run_id=run_id,
+        )
+    except (ApiError, httpx.HTTPError) as exc:
+        raise DocumentAIError(f"Document AI get_results failed: {exc}") from exc
     return resp.model_dump()
+
+
+def wait_for_job_results(
+    job_id: str,
+    *,
+    timeout_seconds: float = 120.0,
+    poll_interval: float = 1.0,
+) -> dict:
+    """Poll Document AI job status until completion and return parsed results."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        status_resp = get_job_status(job_id=job_id)
+        status = str(status_resp.get("status", "")).strip().lower()
+        if status in _TERMINAL_SUCCESS_STATUSES:
+            return get_job_results(job_id=job_id)
+        if status in _TERMINAL_FAILURE_STATUSES:
+            raise DocumentAIError(
+                f"Document AI job {job_id} failed with status: {status}"
+            )
+        if time.monotonic() >= deadline:
+            raise DocumentAIError(
+                f"Document AI job {job_id} timed out after {timeout_seconds}s "
+                f"(last status: {status or 'unknown'})"
+            )
+        time.sleep(poll_interval)
+
+
+def parse_pdf_document(
+    file: BytesIO | bytes | str,
+    filename: str = "statement.pdf",
+    *,
+    timeout_seconds: float = 120.0,
+    poll_interval: float = 1.0,
+) -> dict:
+    """Submit a PDF to Document AI, poll until completion, and return results."""
+    start_resp = parse_document(file=file, filename=filename)
+    job_id = start_resp.get("job_id")
+    if not job_id:
+        raise DocumentAIError(
+            f"Document AI parse response did not include a job_id: {start_resp}"
+        )
+    return wait_for_job_results(
+        job_id,
+        timeout_seconds=timeout_seconds,
+        poll_interval=poll_interval,
+    )
+
 
 class _TableHTMLParser(HTMLParser):
     def __init__(self):
@@ -105,6 +237,7 @@ class _TableHTMLParser(HTMLParser):
         if self._in_cell:
             self._current_cell.append(data)
 
+
 def _parse_phonepe_date(text: str) -> datetime | None:
     if not text:
         return None
@@ -123,11 +256,12 @@ def _parse_phonepe_date(text: str) -> datetime | None:
         try:
             dt = datetime.strptime(text, fmt)
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
-            return dt.astimezone(timezone.utc)
+                dt = dt.replace(tzinfo=IST)
+            return dt.astimezone(UTC)
         except ValueError:
             continue
     return None
+
 
 def _clean_amount(text: str) -> Decimal | None:
     if not text:
@@ -142,6 +276,7 @@ def _clean_amount(text: str) -> Decimal | None:
     except (InvalidOperation, ValueError):
         return None
 
+
 def _extract_utr_id(text: str) -> str | None:
     if not text:
         return None
@@ -153,6 +288,7 @@ def _extract_utr_id(text: str) -> str | None:
         return m.group(1)
     return None
 
+
 def _transaction_type_from_type(type_text: str) -> str:
     t = type_text.strip().upper()
     if t == "DEBIT":
@@ -161,11 +297,13 @@ def _transaction_type_from_type(type_text: str) -> str:
         return "income"
     return "expense"
 
+
 def _payment_mode_from_details(details: str) -> str:
     details_upper = details.upper()
     if "UPI" in details_upper or "PAID TO" in details_upper or "RECEIVED FROM" in details_upper:
         return "upi"
     return "unknown"
+
 
 def _clean_description(text: str) -> str:
     for line in text.splitlines():
@@ -174,6 +312,7 @@ def _clean_description(text: str) -> str:
             return stripped
     return text.strip()
 
+
 def _parse_html_table(html_text: str) -> List[List[str]]:
     parser = _TableHTMLParser()
     try:
@@ -181,6 +320,35 @@ def _parse_html_table(html_text: str) -> List[List[str]]:
     except Exception:
         pass
     return parser._rows
+
+
+def extract_statement_total_debits(raw_result: dict | List[dict]) -> Decimal | None:
+    """Extract printed statement total debits if present in a Document AI payload."""
+    if not isinstance(raw_result, dict):
+        return None
+
+    direct = raw_result.get("statement_total_debits")
+    if direct is not None:
+        if isinstance(direct, Decimal):
+            return direct if direct > 0 else None
+        return _clean_amount(str(direct))
+
+    for document in raw_result.get("documents", []):
+        for page in document.get("pages", []):
+            for block in page.get("blocks", []):
+                block_text = block.get("text", "")
+                if not block_text:
+                    continue
+                plain = re.sub(r"<[^>]+>", " ", block_text)
+                plain = " ".join(plain.split())
+                for pattern in _TOTAL_DEBITS_PATTERNS:
+                    match = pattern.search(plain)
+                    if match:
+                        amt = _clean_amount(match.group(1))
+                        if amt is not None:
+                            return amt
+    return None
+
 
 def parse_pdf_to_rows(raw_result: dict | List[dict]) -> List[ParsedPdfRow]:
     rows: List[ParsedPdfRow] = []
