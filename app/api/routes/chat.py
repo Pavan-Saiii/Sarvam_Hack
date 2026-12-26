@@ -1,4 +1,6 @@
 import asyncio
+import json
+from app.core.config import get_settings
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -141,6 +143,8 @@ def _get_chat_context_details(
     db: Session,
     start_utc: datetime,
     end_utc: datetime,
+    max_draft_rows: int = 15,
+    max_expense_rows: int = 15,
 ) -> dict[str, Any]:
     draft_stmt = (
         select(
@@ -155,10 +159,9 @@ def _get_chat_context_details(
             Expense.status == ExpenseStatus.DRAFT.value,
         )
         .order_by(Expense.occurred_at.desc())
-        .limit(15)
+        .limit(max_draft_rows)
     )
     pending_drafts = db.execute(draft_stmt).all()
-
     category_expr = func.coalesce(Expense.category, "Uncategorized")
     category_stmt = (
         select(
@@ -182,7 +185,6 @@ def _get_chat_context_details(
         )
         for row in category_rows
     ]
-
     recent_stmt = (
         select(
             Expense.id,
@@ -199,7 +201,7 @@ def _get_chat_context_details(
             Expense.occurred_at < end_utc,
         )
         .order_by(Expense.occurred_at.desc())
-        .limit(15)
+        .limit(max_expense_rows)
     )
     recent_expenses = db.execute(recent_stmt).all()
 
@@ -209,12 +211,41 @@ def _get_chat_context_details(
         "recent_expenses": recent_expenses,
     }
 
+def _parse_chat_history(raw_history: str | None, max_turns: int) -> list[dict[str, str]]:
+    if raw_history is None or not raw_history.strip():
+        return []
+    try:
+        parsed = json.loads(raw_history)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid history JSON: {exc.msg}",
+        ) from exc
+    if not isinstance(parsed, list):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="history must be a JSON array of message objects.",
+        )
+
+    cleaned: list[dict[str, str]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            cleaned.append({"role": role, "content": content.strip()})
+
+    if max_turns <= 0:
+        return []
+    return cleaned[-max_turns:]
 
 def _build_chat_messages(
     user_message: str,
     transcript: str | None,
     snapshot: BudgetSnapshot,
     context_details: dict[str, Any] | None = None,
+    history: list[dict[str,str]] | None = None,
 ) -> list[dict[str, str]]:
     details = context_details or {
         "pending_drafts": [],
@@ -282,13 +313,16 @@ def _build_chat_messages(
         "expense_id (optional UUID string), period (optional 'week' or 'month'), "
         "spend_limit (optional positive number or numeric string)."
     )
-    return [
+    messages: list[dict[str, str]] = [
         {
             "role": "system",
             "content": system_content + "\nContext:\n" + "\n".join(context_lines),
         },
-        {"role": "user", "content": user_message},
     ]
+    if history:
+        messages.extend(history)
+    messages.append({"role": "user", "content": user_message})
+    return messages
 
 def _validate_chat_output(
     raw: Any,
@@ -340,9 +374,12 @@ def _validate_chat_output(
 async def chat(
     message: str | None = Form(None),
     transcript: str | None = Form(None),
+    history: str | None = Form(None),
     audio: UploadFile | None = File(None),
     db: Session = Depends(get_db),
 ) -> ChatResponse:
+    app_settings = get_settings()
+    parsed_history = _parse_chat_history(history, app_settings.chat_history_max_turns)
     user_message = message or ""
     transcript = transcript or ""
 
@@ -376,19 +413,28 @@ async def chat(
     budget_period = BudgetPeriod(settings.period)
     snapshot = _compute_context_snapshot(db, budget_period)
     start_utc, end_utc = _compute_period_bounds(budget_period)
-    context_details = _get_chat_context_details(db, start_utc, end_utc)
-
+    context_details = _get_chat_context_details(
+        db,
+        start_utc,
+        end_utc,
+        max_draft_rows=app_settings.chat_max_draft_rows,
+        max_expense_rows=app_settings.chat_max_expense_rows,
+    )
     messages = _build_chat_messages(
         effective_user_message,
         transcript.strip() or None,
         snapshot,
         context_details,
+        history=parsed_history
     )
 
     client = _LLM105BClient()
     try:
         raw = await asyncio.to_thread(
-            client._call, messages, model="sarvam-105b", temperature=0.2
+            client._call,
+            messages,
+            model=app_settings.sarvam_chat_model,
+            temperature=0.2,
         )
     except SarvamAPIError as exc:
         raise HTTPException(
@@ -708,11 +754,14 @@ async def get_summary(
             ),
         },
     ]
-
+    app_settings = get_settings()
     client = _LLM105BClient()
     try:
         raw = await asyncio.to_thread(
-            client._call, messages, model="sarvam-105b", temperature=0.2
+            client._call,
+            messages,
+            model=app_settings.sarvam_summary_model,
+            temperature=0.2,
         )
     except SarvamAPIError as exc:
         raise HTTPException(

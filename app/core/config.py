@@ -15,6 +15,14 @@ class Settings(BaseSettings):
 
     database_url: str
     sarvam_api_key: str = ""
+    sarvam_chat_model: str = "sarvam-105b"
+    sarvam_summary_model: str = "sarvam-105b"
+    chat_history_max_turns: int = 6
+    chat_max_draft_rows: int = 15
+    chat_max_expense_rows: int = 15
+
+    database_url: str
+    sarvam_api_key: str = ""
 
 
 @lru_cache

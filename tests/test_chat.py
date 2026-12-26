@@ -2,6 +2,8 @@ import datetime
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
+import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -739,3 +741,112 @@ def test_chat_post_action_update_budget_invalid_period(client: TestClient) -> No
     assert data["action_taken"] is None
     assert "Could not complete action:" in data["reply"]
     assert data["budget_snapshot"]["period"] == "week"
+def test_chat_post_history_forwarded_filtered_and_capped(client: TestClient) -> None:
+    fake_settings = SimpleNamespace(
+        sarvam_chat_model="sarvam-chat-custom",
+        sarvam_summary_model="sarvam-summary-custom",
+        chat_history_max_turns=2,
+        chat_max_draft_rows=15,
+        chat_max_expense_rows=15,
+    )
+    history_payload = [
+        {"role": "system", "content": "should be ignored"},
+        {"role": "user", "content": "First question"},
+        {"role": "assistant", "content": "First answer"},
+        {"role": "user", "content": "   "},
+        "not-a-dict",
+        {"role": "user", "content": "Second question"},
+        {"role": "assistant", "content": "Second answer"},
+    ]
+    with (
+        patch("app.api.routes.chat.get_settings", return_value=fake_settings),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
+        instance = MockClient.return_value
+        instance._call.return_value = {"reply": "Got it."}
+        resp = client.post(
+            "/chat/chat",
+            data={
+                "message": "Follow-up question",
+                "history": json.dumps(history_payload),
+            },
+        )
+
+    assert resp.status_code == 200
+    sent_messages = instance._call.call_args.args[0]
+    assert sent_messages[0]["role"] == "system"
+    assert sent_messages[1:-1] == [
+        {"role": "user", "content": "Second question"},
+        {"role": "assistant", "content": "Second answer"},
+    ]
+    assert sent_messages[-1] == {"role": "user", "content": "Follow-up question"}
+    assert instance._call.call_args.kwargs["model"] == "sarvam-chat-custom"
+
+
+@pytest.mark.parametrize("bad_history", ["{not valid json", '{"role": "user", "content": "hi"}'])
+def test_chat_post_malformed_history_returns_400(client: TestClient, bad_history: str) -> None:
+    resp = client.post(
+        "/chat/chat",
+        data={"message": "hi", "history": bad_history},
+    )
+    assert resp.status_code == 400
+
+
+def test_chat_and_summary_use_settings_model_and_row_limits(client: TestClient) -> None:
+    for i in range(3):
+        client.post(
+            "/expenses",
+            json={
+                "amount": f"{100 + i}.00",
+                "occurred_at": _utc(2026, 12, 25, 10, i).isoformat(),
+                "description": f"Draft item {i}",
+                "category": "Food",
+                "source": "manual",
+                "payment_mode": "upi",
+                "status": "draft",
+                "transaction_type": "expense",
+            },
+        )
+        client.post(
+            "/expenses",
+            json={
+                "amount": f"{200 + i}.00",
+                "occurred_at": _utc(2026, 12, 25, 11, i).isoformat(),
+                "description": f"Expense item {i}",
+                "category": "Travel",
+                "source": "manual",
+                "payment_mode": "upi",
+                "status": "verified",
+                "transaction_type": "expense",
+            },
+        )
+
+    fake_settings = SimpleNamespace(
+        sarvam_chat_model="custom-chat-model",
+        sarvam_summary_model="custom-summary-model",
+        chat_history_max_turns=6,
+        chat_max_draft_rows=1,
+        chat_max_expense_rows=2,
+    )
+    with (
+        patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+        patch("app.api.routes.chat.get_settings", return_value=fake_settings),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
+        instance = MockClient.return_value
+        instance._call.return_value = {"reply": "Checked."}
+        chat_resp = client.post("/chat/chat", data={"message": "List recent items"})
+
+        assert chat_resp.status_code == 200
+        assert instance._call.call_args.kwargs["model"] == "custom-chat-model"
+        sys_prompt = instance._call.call_args.args[0][0]["content"]
+        assert sys_prompt.count("Draft ID:") == 1
+        assert "Expense item 2" in sys_prompt
+        assert "Expense item 1" in sys_prompt
+        assert "Expense item 0" not in sys_prompt
+
+        instance._call.return_value = {"review": "All good."}
+        summary_resp = client.get("/chat/summary?period=week")
+
+        assert summary_resp.status_code == 200
+        assert instance._call.call_args.kwargs["model"] == "custom-summary-model"
