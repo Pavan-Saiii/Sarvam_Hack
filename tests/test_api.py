@@ -702,3 +702,51 @@ def test_expense_fk_integrity_error_and_max_length_validation(client: TestClient
 
     long_src = client.patch(f"/expenses/{exp_id}", json={"source": "s" * 51})
     assert long_src.status_code == 422
+    # --- Additional edge-case coverage ---
+
+
+def test_pdf_import_empty_upload_returns_400(client: TestClient) -> None:
+    resp = client.post(
+        "/imports/pdf",
+        files={"file": ("empty.pdf", b"", "application/pdf")},
+    )
+    assert resp.status_code == 400
+
+
+def test_expenses_and_reimbursement_missing_ids_return_404(client: TestClient) -> None:
+    missing_id = str(uuid4())
+    assert (
+        client.patch(f"/expenses/{missing_id}", json={"description": "nope"}).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/expenses/{missing_id}/link-reimbursement",
+            json={"reimbursement_id": str(uuid4())},
+        ).status_code
+        == 404
+    )
+
+
+def test_analytics_summary_empty_month_and_invalid_month(client: TestClient) -> None:
+    empty = client.get("/analytics/summary", params={"year": 2025, "month": 1})
+    assert empty.status_code == 200
+    data = empty.json()
+    assert Decimal(data["gross_spend"]) == Decimal("0.00")
+    assert Decimal(data["net_spend"]) == Decimal("0.00")
+    assert data["category_breakdown"] == []
+    assert data["verified_through"] is None
+
+    bad_month = client.get("/analytics/summary", params={"year": 2026, "month": 13})
+    assert bad_month.status_code == 422
+
+
+def test_invalid_uuid_path_returns_422(client: TestClient) -> None:
+    assert client.patch("/expenses/not-a-uuid", json={"description": "x"}).status_code == 422
+    assert (
+        client.post(
+            "/review/not-a-uuid/resolve",
+            json={"action": "merge", "target_draft_id": str(uuid4())},
+        ).status_code
+        == 422
+    )

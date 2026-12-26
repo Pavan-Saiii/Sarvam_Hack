@@ -259,3 +259,98 @@ def test_draft_outside_24h_window_is_not_matched(db_session: Session) -> None:
     assert result.expense.id != old_draft.id
     db_session.refresh(old_draft)
     assert old_draft.status == ExpenseStatus.DRAFT.value
+    # --- Additional edge-case coverage ---
+
+
+def test_soft_deleted_draft_is_ignored_during_reconciliation(
+    db_session: Session,
+) -> None:
+    deleted_draft = Expense(
+        amount=Decimal("150.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 0),
+        description="deleted draft",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+        is_deleted=True,
+    )
+    db_session.add(deleted_draft)
+    db_session.flush()
+
+    pdf_row = ParsedPdfRow(
+        amount=Decimal("150.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 10),
+        description="MERCHANT UPI",
+        utr_id="UTR_DELETED_DRAFT_001",
+    )
+
+    result = reconcile_pdf_row(db_session, pdf_row)
+
+    assert result.outcome == "inserted"
+    assert result.expense is not None
+    assert result.expense.id != deleted_draft.id
+
+
+def test_already_verified_expense_is_never_rematched(
+    db_session: Session,
+) -> None:
+    verified = Expense(
+        amount=Decimal("300.00"),
+        occurred_at=_utc(2026, 12, 20, 12, 0),
+        description="already verified",
+        source="pdf_phonepe",
+        utr_id="UTR_EXISTING_VERIFIED",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.VERIFIED.value,
+    )
+    db_session.add(verified)
+    db_session.flush()
+
+    pdf_row = ParsedPdfRow(
+        amount=Decimal("300.00"),
+        occurred_at=_utc(2026, 12, 20, 12, 5),
+        description="ANOTHER PAYMENT",
+        utr_id="UTR_SECOND_VERIFIED",
+    )
+
+    result = reconcile_pdf_row(db_session, pdf_row)
+
+    assert result.outcome == "inserted"
+    assert result.expense is not None
+    assert result.expense.id != verified.id
+
+
+def test_two_drafts_without_ai_judge_lands_in_needs_review(
+    db_session: Session,
+) -> None:
+    d1 = Expense(
+        amount=Decimal("50.00"),
+        occurred_at=_utc(2026, 12, 20, 8, 0),
+        description="tea 1",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+    )
+    d2 = Expense(
+        amount=Decimal("50.00"),
+        occurred_at=_utc(2026, 12, 20, 9, 0),
+        description="tea 2",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+    )
+    db_session.add_all([d1, d2])
+    db_session.flush()
+
+    pdf_row = ParsedPdfRow(
+        amount=Decimal("50.00"),
+        occurred_at=_utc(2026, 12, 20, 8, 30),
+        description="CHAI SHOP",
+        utr_id="UTR_NO_JUDGE_001",
+    )
+
+    result = reconcile_pdf_row(db_session, pdf_row, ai_judge=None)
+
+    assert result.outcome == "needs_review"
+    assert result.expense is not None
+    assert result.expense.status == ExpenseStatus.NEEDS_REVIEW.value
