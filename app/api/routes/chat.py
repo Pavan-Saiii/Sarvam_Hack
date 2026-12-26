@@ -90,7 +90,68 @@ def _compute_period_bounds(period: BudgetPeriod, reference_date: date | None = N
         start = to_utc(start_ist)
         end = to_utc(end_ist)
     return start, end
+def _sum_period_spend(db: Session, start_utc: datetime, end_utc: datetime) -> Decimal:
+    stmt = (
+        select(func.coalesce(func.sum(Expense.amount), Decimal("0")))
+        .where(
+            Expense.is_deleted.is_(False),
+            Expense.transaction_type == TransactionType.EXPENSE.value,
+            Expense.occurred_at >= start_utc,
+            Expense.occurred_at < end_utc,
+        )
+    )
+    return db.scalar(stmt) or Decimal("0.00")
 
+
+def _count_pending_drafts(db: Session) -> int:
+    stmt = (
+        select(func.count(Expense.id))
+        .where(
+            Expense.is_deleted.is_(False),
+            Expense.status == ExpenseStatus.DRAFT.value,
+        )
+    )
+    return int(db.scalar(stmt) or 0)
+
+
+def _count_today_logged(db: Session) -> int:
+    today_start_utc, today_end_utc = ist_day_bounds(to_ist(now_utc()).date())
+    stmt = (
+        select(func.count(Expense.id))
+        .where(
+            Expense.is_deleted.is_(False),
+            Expense.occurred_at >= today_start_utc,
+            Expense.occurred_at < today_end_utc,
+        )
+    )
+    return int(db.scalar(stmt) or 0)
+
+
+def _get_category_totals(
+    db: Session, start_utc: datetime, end_utc: datetime
+) -> list[CategoryTotal]:
+    category_expr = func.coalesce(Expense.category, "Uncategorized")
+    stmt = (
+        select(
+            category_expr.label("category"),
+            func.sum(Expense.amount).label("total"),
+        )
+        .where(
+            Expense.is_deleted.is_(False),
+            Expense.transaction_type == TransactionType.EXPENSE.value,
+            Expense.occurred_at >= start_utc,
+            Expense.occurred_at < end_utc,
+        )
+        .group_by(category_expr)
+        .order_by(func.sum(Expense.amount).desc(), category_expr.asc())
+    )
+    return [
+        CategoryTotal(
+            category=row.category,
+            total=Decimal(row.total).quantize(Decimal("0.01")),
+        )
+        for row in db.execute(stmt).all()
+    ]
 
 def _compute_context_snapshot(db: Session, period: BudgetPeriod) -> BudgetSnapshot:
     settings = _get_or_create_budget(db)
@@ -105,6 +166,9 @@ def _compute_context_snapshot(db: Session, period: BudgetPeriod) -> BudgetSnapsh
             Expense.occurred_at < end_utc,
         )
     )
+    current_period_spend = _sum_period_spend(db, start_utc, end_utc)
+    today_logged_count = _count_today_logged(db)
+    pending_draft_count = _count_pending_drafts(db)
     current_period_spend = db.scalar(spend_stmt) or Decimal("0.00")
 
     today_start_utc, today_end_utc = ist_day_bounds(to_ist(now_utc()).date())
@@ -117,7 +181,6 @@ def _compute_context_snapshot(db: Session, period: BudgetPeriod) -> BudgetSnapsh
             Expense.occurred_at < today_end_utc,
         )
     )
-    today_logged_count = db.scalar(today_stmt) or 0
 
     draft_stmt = (
         select(func.count(Expense.id))
@@ -126,7 +189,6 @@ def _compute_context_snapshot(db: Session, period: BudgetPeriod) -> BudgetSnapsh
             Expense.status == ExpenseStatus.DRAFT.value,
         )
     )
-    pending_draft_count = db.scalar(draft_stmt) or 0
 
     remaining_budget = (settings.spend_limit or Decimal("0.00")) - current_period_spend
 
@@ -162,29 +224,7 @@ def _get_chat_context_details(
         .limit(max_draft_rows)
     )
     pending_drafts = db.execute(draft_stmt).all()
-    category_expr = func.coalesce(Expense.category, "Uncategorized")
-    category_stmt = (
-        select(
-            category_expr.label("category"),
-            func.sum(Expense.amount).label("total"),
-        )
-        .where(
-            Expense.is_deleted.is_(False),
-            Expense.transaction_type == TransactionType.EXPENSE.value,
-            Expense.occurred_at >= start_utc,
-            Expense.occurred_at < end_utc,
-        )
-        .group_by(category_expr)
-        .order_by(func.sum(Expense.amount).desc(), category_expr.asc())
-    )
-    category_rows = db.execute(category_stmt).all()
-    category_totals = [
-        CategoryTotal(
-            category=row.category,
-            total=Decimal(row.total).quantize(Decimal("0.01")),
-        )
-        for row in category_rows
-    ]
+    category_totals = _get_category_totals(db, start_utc, end_utc)
     recent_stmt = (
         select(
             Expense.id,
@@ -211,6 +251,9 @@ def _get_chat_context_details(
         "recent_expenses": recent_expenses,
     }
 
+_MAX_HISTORY_MSG_CHARS = 2000
+
+
 def _parse_chat_history(raw_history: str | None, max_turns: int) -> list[dict[str, str]]:
     if raw_history is None or not raw_history.strip():
         return []
@@ -234,11 +277,20 @@ def _parse_chat_history(raw_history: str | None, max_turns: int) -> list[dict[st
         role = item.get("role")
         content = item.get("content")
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-            cleaned.append({"role": role, "content": content.strip()})
+            cleaned.append(
+                {
+                    "role": role,
+                    "content": content.strip()[:_MAX_HISTORY_MSG_CHARS],
+                }
+            )
 
     if max_turns <= 0:
         return []
-    return cleaned[-max_turns:]
+
+    sliced = cleaned[-max_turns:]
+    while sliced and sliced[0]["role"] == "assistant":
+        sliced.pop(0)
+    return sliced
 
 def _build_chat_messages(
     user_message: str,
@@ -551,37 +603,11 @@ def get_nudges(db: Session = Depends(get_db)) -> ChatNudgesResponse:
     settings = _get_or_create_budget(db)
     start_utc, end_utc = _compute_period_bounds(BudgetPeriod(settings.period))
 
-    spend_stmt = (
-        select(func.coalesce(func.sum(Expense.amount), Decimal("0")))
-        .where(
-            Expense.is_deleted.is_(False),
-            Expense.transaction_type == TransactionType.EXPENSE.value,
-            Expense.occurred_at >= start_utc,
-            Expense.occurred_at < end_utc,
-        )
-    )
-    current_spend = db.scalar(spend_stmt) or Decimal("0.00")
+    current_spend = _sum_period_spend(db, start_utc, end_utc)
+    today_logged = _count_today_logged(db)
+    pending_drafts = _count_pending_drafts(db)
 
-    today_start_utc, today_end_utc = ist_day_bounds(to_ist(now_utc()).date())
-
-    today_stmt = (
-        select(func.count(Expense.id))
-        .where(
-            Expense.is_deleted.is_(False),
-            Expense.occurred_at >= today_start_utc,
-            Expense.occurred_at < today_end_utc,
-        )
-    )
-    today_logged = db.scalar(today_stmt) or 0
-
-    draft_stmt = (
-        select(func.count(Expense.id))
-        .where(
-            Expense.is_deleted.is_(False),
-            Expense.status == ExpenseStatus.DRAFT.value,
-        )
-    )
-    pending_drafts = db.scalar(draft_stmt) or 0
+   
 
     total_stmt = (
         select(func.count(Expense.id))
@@ -641,27 +667,7 @@ async def get_summary(
 ) -> ChatSummaryResponse:
     settings = _get_or_create_budget(db)
     start_utc, end_utc = _compute_period_bounds(period)
-
-    category_expr = func.coalesce(Expense.category, "Uncategorized")
-    category_stmt = (
-        select(
-            category_expr.label("category"),
-            func.sum(Expense.amount).label("total"),
-        )
-        .where(
-            Expense.is_deleted.is_(False),
-            Expense.transaction_type == TransactionType.EXPENSE.value,
-            Expense.occurred_at >= start_utc,
-            Expense.occurred_at < end_utc,
-        )
-        .group_by(category_expr)
-        .order_by(func.sum(Expense.amount).desc(), category_expr.asc())
-    )
-    category_rows = db.execute(category_stmt).all()
-    category_totals = [
-        CategoryTotal(category=row.category, total=Decimal(row.total).quantize(Decimal("0.01")))
-        for row in category_rows
-    ]
+    category_totals = _get_category_totals(db, start_utc, end_utc)
 
     top_stmt = (
         select(Expense.id, Expense.amount, Expense.description, Expense.occurred_at)
@@ -684,44 +690,17 @@ async def get_summary(
         )
         for row in top_rows
     ]
-
-    spend_stmt = (
-        select(func.coalesce(func.sum(Expense.amount), Decimal("0")))
-        .where(
-            Expense.is_deleted.is_(False),
-            Expense.transaction_type == TransactionType.EXPENSE.value,
-            Expense.occurred_at >= start_utc,
-            Expense.occurred_at < end_utc,
-        )
-    )
-    current_spend = db.scalar(spend_stmt) or Decimal("0.00")
+    current_spend = _sum_period_spend(db, start_utc, end_utc)
 
     budget_period = BudgetPeriod(settings.period)
     if period == budget_period:
         budget_spend = current_spend
     else:
         budget_start_utc, budget_end_utc = _compute_period_bounds(budget_period)
-        budget_spend_stmt = (
-            select(func.coalesce(func.sum(Expense.amount), Decimal("0")))
-            .where(
-                Expense.is_deleted.is_(False),
-                Expense.transaction_type == TransactionType.EXPENSE.value,
-                Expense.occurred_at >= budget_start_utc,
-                Expense.occurred_at < budget_end_utc,
-            )
-        )
-        budget_spend = db.scalar(budget_spend_stmt) or Decimal("0.00")
+        budget_spend = _sum_period_spend(db, budget_start_utc, budget_end_utc)   
 
     budget_variance = (settings.spend_limit or Decimal("0.00")) - budget_spend
-
-    draft_stmt = (
-        select(func.count(Expense.id))
-        .where(
-            Expense.is_deleted.is_(False),
-            Expense.status == ExpenseStatus.DRAFT.value,
-        )
-    )
-    pending_drafts = db.scalar(draft_stmt) or 0
+    pending_drafts = _count_pending_drafts(db)
 
     variance_line = (
         f"Budget variance: ₹{budget_variance}"
@@ -773,15 +752,18 @@ async def get_summary(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"LLM output invalid: {exc}",
         ) from exc
+    if not isinstance(raw, dict) or "review" not in raw:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="LLM output invalid: LLM review output missing 'review' field.",
+        )
 
-    try:
-        if not isinstance(raw, dict) or "review" not in raw:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="LLM output invalid: LLM review output missing 'review' field.",
-            )        
-    except LLMParseError as exc:
-        raise HTTPException(status_code=500, detail=f"LLM output invalid: {exc}") from exc
+    review_text = str(raw["review"]).strip()
+    if not review_text:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="LLM output invalid: LLM review output returned empty 'review'.",
+        )
 
     return ChatSummaryResponse(
         period=period,
@@ -789,7 +771,7 @@ async def get_summary(
         top_expenses=top_expenses,
         budget_variance=budget_variance,
         pending_drafts=int(pending_drafts),
-        review=str(raw["review"]).strip(),
+        review=review_text,
     )
 
 
