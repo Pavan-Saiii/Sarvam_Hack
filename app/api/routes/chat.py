@@ -8,6 +8,7 @@ from uuid import UUID
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -215,6 +216,7 @@ def _get_chat_context_details(
             Expense.description,
             Expense.category,
             Expense.occurred_at,
+            Expense.transaction_type,
         )
         .where(
             Expense.is_deleted.is_(False),
@@ -249,6 +251,7 @@ def _get_chat_context_details(
         "pending_drafts": pending_drafts,
         "category_totals": category_totals,
         "recent_expenses": recent_expenses,
+        "period_bounds": (start_utc, end_utc),
     }
 
 _MAX_HISTORY_MSG_CHARS = 2000
@@ -318,12 +321,24 @@ def _build_chat_messages(
         context_lines.append(f"Transcript: {transcript}")
 
     pending_drafts = details["pending_drafts"]
+    period_bounds = details.get("period_bounds")
     context_lines.append("\nPending drafts:")
     if pending_drafts:
         for d in pending_drafts:
             ist_date = to_ist(d.occurred_at).strftime("%Y-%m-%d")
             category = d.category or "Uncategorized"
-            would_exceed = (snapshot.current_period_spend + Decimal(d.amount)) > snapshot.spend_limit
+            is_expense = d.transaction_type == TransactionType.EXPENSE.value
+            in_current_period = (
+                period_bounds is not None
+                and period_bounds[0] <= d.occurred_at < period_bounds[1]
+            )
+            # current_period_spend already includes in-period expense drafts.
+            projected_spend = (
+                snapshot.current_period_spend + Decimal(d.amount)
+                if is_expense and not in_current_period
+                else snapshot.current_period_spend
+            )
+            would_exceed = projected_spend > snapshot.spend_limit
             budget_note = "would exceed budget limit" if would_exceed else "within budget limit"
             context_lines.append(
                 f"Draft ID: {d.id} | ₹{d.amount} | {d.description} | {category} | {ist_date} ({budget_note})"
@@ -472,6 +487,7 @@ async def chat(
         max_draft_rows=app_settings.chat_max_draft_rows,
         max_expense_rows=app_settings.chat_max_expense_rows,
     )
+    allowed_draft_ids = {d.id for d in context_details["pending_drafts"]}
     messages = _build_chat_messages(
         effective_user_message,
         transcript.strip() or None,
@@ -520,21 +536,23 @@ async def chat(
             expense_id = UUID(requested_expense_id)
         except ValueError:
             response.reply = (
-                f"{response.reply}\n\n"
                 f"Could not complete action: invalid expense ID '{requested_expense_id}'."
             )
         else:
             target = db.get(Expense, expense_id)
             if target is None or target.is_deleted:
                 response.reply = (
-                    f"{response.reply}\n\n"
                     f"Could not complete action: expense {expense_id} was not found."
                 )
             elif target.status != ExpenseStatus.DRAFT.value:
                 response.reply = (
-                    f"{response.reply}\n\n"
                     f"Could not complete action: only draft expenses can be {verb} "
                     f"(current status: {target.status})."
+                )
+            elif expense_id not in allowed_draft_ids:
+                response.reply = (
+                    f"Could not complete action: draft expense {expense_id} is outside "
+                    "the current pending drafts context."
                 )
             else:
                 if requested_action == "approve_expense":
@@ -546,43 +564,45 @@ async def chat(
                 mutated_expense = target
                 response.action_taken = f"{verb} expense {target.id}"
     elif requested_action == "update_budget":
-        parsed_period: BudgetPeriod | None = None
-        parsed_spend_limit: Decimal | None = None
+        candidate_update: dict[str, Any] = {}
         validation_error: str | None = None
 
         if requested_period is not None:
-            try:
-                parsed_period = BudgetPeriod(str(requested_period).strip().lower())
-            except ValueError:
-                validation_error = (
-                    f"invalid period '{requested_period}' (expected 'week' or 'month')"
-                )
+            candidate_update["period"] = str(requested_period).strip().lower()
 
-        if validation_error is None and requested_spend_limit is not None:
+        if requested_spend_limit is not None:
             if isinstance(requested_spend_limit, bool):
                 validation_error = (
                     f"invalid spend_limit '{requested_spend_limit}' (must be a number > 0)"
                 )
             else:
                 try:
-                    parsed_spend_limit = Decimal(str(requested_spend_limit).strip())
+                    candidate_update["spend_limit"] = Decimal(
+                        str(requested_spend_limit).strip()
+                    )
                 except (InvalidOperation, ValueError):
                     validation_error = (
                         f"invalid spend_limit '{requested_spend_limit}' (must be a number > 0)"
                     )
-                else:
-                    if not parsed_spend_limit.is_finite() or parsed_spend_limit <= 0:
-                        validation_error = (
-                            f"invalid spend_limit '{requested_spend_limit}' (must be > 0)"
-                        )
 
-        if validation_error is not None:
-            response.reply = (
-                f"{response.reply}\n\nCould not complete action: {validation_error}."
-            )
+        validated_update: BudgetUpdate | None = None
+        if validation_error is None:
+            try:
+                validated_update = BudgetUpdate(**candidate_update)
+            except ValidationError as exc:
+                first_err = exc.errors()[0]
+                loc = ".".join(str(part) for part in first_err.get("loc", ()))
+                msg = first_err.get("msg", "invalid value")
+                validation_error = f"invalid {loc} ({msg})" if loc else msg
+
+        if validation_error is not None or validated_update is None:
+            response.reply = f"Could not complete action: {validation_error}."
         else:
             settings = _apply_budget_update(
-                db, settings, parsed_period, parsed_spend_limit
+                db,
+                settings,
+                validated_update.period,
+                validated_update.spend_limit,
             )
             budget_period = BudgetPeriod(settings.period)
             updated_budget = True

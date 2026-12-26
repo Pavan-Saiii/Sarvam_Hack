@@ -353,7 +353,8 @@ def test_chat_post_action_nonexistent_or_invalid_id(client: TestClient) -> None:
         assert data["action_taken"] is None
         assert data["status"] is None
         assert data["is_deleted"] is None
-        assert "Could not complete action" in data["reply"]
+        assert data["reply"].startswith("Could not complete action:")
+        assert "Tried to approve" not in data["reply"]
 
 
 def test_chat_post_rejects_approve_and_delete_on_verified_expense(
@@ -388,7 +389,9 @@ def test_chat_post_rejects_approve_and_delete_on_verified_expense(
         assert data["action_taken"] is None
         assert data["status"] is None
         assert data["is_deleted"] is None
+        assert data["reply"].startswith("Could not complete action:")
         assert "only draft expenses" in data["reply"]
+        assert "Attempted action" not in data["reply"]
 
     listed = client.get("/expenses").json()
     matched = [item for item in listed if item["id"] == verified_id]
@@ -710,13 +713,15 @@ def test_chat_post_action_update_budget_both(client: TestClient) -> None:
     assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("12000.00")
 
 
-@pytest.mark.parametrize("bad_limit", [0, -500, "0", "-10.50"])
+@pytest.mark.parametrize(
+    "bad_limit", [0, -500, "0", "-10.50", "0.001", "100000000000", True]
+)
 def test_chat_post_action_update_budget_invalid_limit(
-    client: TestClient, bad_limit: int | str
+    client: TestClient, bad_limit: int | str | bool
 ) -> None:
     with patch("app.api.routes.chat._LLM105BClient") as MockClient:
         MockClient.return_value._call.return_value = {
-            "reply": "Trying to update budget.",
+            "reply": "Budget updated successfully!",
             "action": "update_budget",
             "spend_limit": bad_limit,
         }
@@ -724,14 +729,15 @@ def test_chat_post_action_update_budget_invalid_limit(
     assert resp.status_code == 200
     data = resp.json()
     assert data["action_taken"] is None
-    assert "Could not complete action:" in data["reply"]
+    assert data["reply"].startswith("Could not complete action:")
+    assert "Budget updated successfully!" not in data["reply"]
     assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("5000.00")
 
 
 def test_chat_post_action_update_budget_invalid_period(client: TestClient) -> None:
     with patch("app.api.routes.chat._LLM105BClient") as MockClient:
         MockClient.return_value._call.return_value = {
-            "reply": "Trying to update period.",
+            "reply": "Switched to yearly budget!",
             "action": "update_budget",
             "period": "year",
         }
@@ -739,7 +745,8 @@ def test_chat_post_action_update_budget_invalid_period(client: TestClient) -> No
     assert resp.status_code == 200
     data = resp.json()
     assert data["action_taken"] is None
-    assert "Could not complete action:" in data["reply"]
+    assert data["reply"].startswith("Could not complete action:")
+    assert "Switched to yearly budget!" not in data["reply"]
     assert data["budget_snapshot"]["period"] == "week"
 def test_chat_post_history_forwarded_filtered_and_capped(client: TestClient) -> None:
     fake_settings = SimpleNamespace(
@@ -850,3 +857,124 @@ def test_chat_and_summary_use_settings_model_and_row_limits(client: TestClient) 
 
         assert summary_resp.status_code == 200
         assert instance._call.call_args.kwargs["model"] == "custom-summary-model"
+
+
+def test_chat_draft_budget_note_does_not_double_count_in_period_draft(
+    client: TestClient,
+) -> None:
+    # Default limit is 5000.00/week.
+    # In-period draft of 3000.00 is already inside current_period_spend (3000.00 <= 5000.00).
+    in_period = client.post(
+        "/expenses",
+        json={
+            "amount": "3000.00",
+            "occurred_at": _utc(2026, 12, 25, 10, 0).isoformat(),
+            "description": "In-period laptop bag",
+            "category": "Shopping",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    # Out-of-period draft of 2500.00 is NOT inside current_period_spend (3000 + 2500 = 5500 > 5000).
+    out_of_period = client.post(
+        "/expenses",
+        json={
+            "amount": "2500.00",
+            "occurred_at": _utc(2026, 12, 10, 10, 0).isoformat(),
+            "description": "Older flight hold",
+            "category": "Travel",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    assert in_period.status_code == 201
+    assert out_of_period.status_code == 201
+
+    with (
+        patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
+        instance = MockClient.return_value
+        instance._call.return_value = {"reply": "Checked drafts."}
+        resp = client.post("/chat/chat", data={"message": "Check my drafts"})
+
+    assert resp.status_code == 200
+    sys_prompt = instance._call.call_args.args[0][0]["content"]
+    assert f"Draft ID: {in_period.json()['id']}" in sys_prompt
+    in_line = next(line for line in sys_prompt.splitlines() if in_period.json()["id"] in line)
+    out_line = next(line for line in sys_prompt.splitlines() if out_of_period.json()["id"] in line)
+    assert "(within budget limit)" in in_line
+    assert "(would exceed budget limit)" in out_line
+
+
+def test_chat_rejects_approve_and_delete_for_draft_outside_prompt_context(
+    client: TestClient,
+) -> None:
+    older_draft = client.post(
+        "/expenses",
+        json={
+            "amount": "120.00",
+            "occurred_at": _utc(2026, 12, 24, 10, 0).isoformat(),
+            "description": "Older draft",
+            "category": "Food",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    newer_draft = client.post(
+        "/expenses",
+        json={
+            "amount": "180.00",
+            "occurred_at": _utc(2026, 12, 25, 10, 0).isoformat(),
+            "description": "Newer draft",
+            "category": "Food",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    assert older_draft.status_code == 201
+    assert newer_draft.status_code == 201
+    older_id = older_draft.json()["id"]
+
+    fake_settings = SimpleNamespace(
+        sarvam_chat_model="sarvam-105b",
+        sarvam_summary_model="sarvam-105b",
+        chat_history_max_turns=6,
+        chat_max_draft_rows=1,
+        chat_max_expense_rows=15,
+    )
+    for action in ("approve_expense", "delete_expense"):
+        with (
+            patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+            patch("app.api.routes.chat.get_settings", return_value=fake_settings),
+            patch("app.api.routes.chat._LLM105BClient") as MockClient,
+        ):
+            MockClient.return_value._call.return_value = {
+                "reply": "Done!",
+                "action": action,
+                "expense_id": older_id,
+            }
+            resp = client.post("/chat/chat", data={"message": action})
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["action_taken"] is None
+        assert data["status"] is None
+        assert data["is_deleted"] is None
+        assert data["reply"].startswith("Could not complete action:")
+        assert "outside the current pending drafts context" in data["reply"]
+        assert "Done!" not in data["reply"]
+
+    listed = client.get("/expenses").json()
+    matched = [item for item in listed if item["id"] == older_id]
+    assert len(matched) == 1
+    assert matched[0]["status"] == "draft"
+    assert matched[0]["is_deleted"] is False
