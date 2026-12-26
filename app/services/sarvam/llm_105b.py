@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, List
 
+import httpx
 from pydantic import ValidationError
 from sarvamai.core.api_error import ApiError
 
@@ -41,10 +42,16 @@ class _LLM105BClient:
                 messages=messages,
                 model=model,
                 temperature=temperature,
+                reasoning_effort=None,
                 response_format={"type": "json_object"},
             )
-        except ApiError as exc:
+        except (ApiError, httpx.HTTPError) as exc:
             raise SarvamAPIError(f"Sarvam chat.completions failed: {exc}") from exc
+
+        if not resp.choices:
+            self._last_raw_content = ""
+            logger.warning("Sarvam LLM returned empty choices")
+            raise LLMParseError("LLM returned no choices.")
 
         choice = resp.choices[0]
         message = choice.message
@@ -121,6 +128,8 @@ def _normalize_voice_item(
 
     raw["payment_mode"] = _normalize_payment_mode(raw.get("payment_mode"))
     raw["transaction_type"] = _normalize_transaction_type(raw.get("transaction_type"))
+    if raw.get("is_split") is None:
+        raw["is_split"] = False
 
     if not raw.get("transcript"):
         raw["transcript"] = transcript
@@ -222,7 +231,9 @@ def judge_reconciliation(
                 "You are a reconciliation judge. Return ONLY a JSON object matching: "
                 '{"action": "merge", "matched_expense_id": "550e8400-e29b-41d4-a716-446655440000", '
                 '"confidence": 0.92, "reason": "Same amount and timestamp within 24h"}. '
-                "Do NOT echo the input pdf_row. action must be one of: merge, insert, ask_user."
+                "Do NOT echo the input pdf_row. action must be one of: merge, insert, ask_user. "
+                "matched_expense_id must be one of the provided candidate UUIDs, or null when "
+                "action is insert or ask_user. confidence must be a float from 0.0 to 1.0."
             ),
         },
         {

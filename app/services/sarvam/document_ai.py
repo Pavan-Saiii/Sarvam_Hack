@@ -1,3 +1,4 @@
+import logging
 import re
 import time
 from datetime import datetime
@@ -7,7 +8,10 @@ from io import BytesIO
 from typing import Any, List
 
 import httpx
+from pydantic import ValidationError
 from sarvamai.core.api_error import ApiError
+
+logger = logging.getLogger(__name__)
 
 from app.core.timezone import IST, UTC
 from app.schemas.ingestion import ParsedPdfRow
@@ -162,7 +166,26 @@ def wait_for_job_results(
         status_resp = get_job_status(job_id=job_id)
         status = str(status_resp.get("status", "")).strip().lower()
         if status in _TERMINAL_SUCCESS_STATUSES:
-            return get_job_results(job_id=job_id)
+            result = get_job_results(job_id=job_id)
+            seen_cursors: set[str] = set()
+            while True:
+                pagination = result.get("pagination")
+                if not isinstance(pagination, dict) or not pagination.get("has_more"):
+                    break
+                next_cursor = pagination.get("next_cursor")
+                if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                    break
+                seen_cursors.add(next_cursor)
+                next_page = get_job_results(job_id=job_id, cursor=next_cursor)
+                next_docs = next_page.get("documents")
+                if isinstance(next_docs, list):
+                    existing_docs = result.get("documents")
+                    if isinstance(existing_docs, list):
+                        existing_docs.extend(next_docs)
+                    else:
+                        result["documents"] = list(next_docs)
+                result["pagination"] = next_page.get("pagination")
+            return result
         if status in _TERMINAL_FAILURE_STATUSES:
             raise DocumentAIError(
                 f"Document AI job {job_id} failed with status: {status}"
@@ -247,8 +270,10 @@ def _parse_phonepe_date(text: str) -> datetime | None:
     # Ensure AM/PM are uppercase for strptime compatibility
     text = text.replace("am", "AM").replace("pm", "PM")
     formats = [
+        "%b %d, %Y %I:%M:%S %p",
         "%b %d, %Y %I:%M %p",
         "%b %d, %Y",
+        "%d %b, %Y %I:%M:%S %p",
         "%d %b, %Y %I:%M %p",
         "%d %b, %Y",
     ]
@@ -263,13 +288,29 @@ def _parse_phonepe_date(text: str) -> datetime | None:
     return None
 
 
+_FULL_AMOUNT_RE = re.compile(
+    r"^\s*"
+    r"(?:(?:₹|rs\.?|inr)\s*)?"
+    r"(?P<number>"
+    r"(?:\d{1,3}(?:(?:,\s*|\s)\d{3})+|\d{1,2}(?:(?:,\s*|\s)\d{2})*(?:,\s*|\s)\d{3}|\d+)(?:\.\d*)?"
+    r"|\.\d+"
+    r")"
+    r"(?:\s*(?:dr\.?|cr\.?|inr|rs\.?|₹))?"
+    r"\s*$",
+    re.IGNORECASE,
+)
+_CENT = Decimal("0.01")
+
+
 def _clean_amount(text: str) -> Decimal | None:
     if not text:
         return None
-    cleaned = re.sub(r"[^\d.,]", "", text)
-    cleaned = cleaned.replace(",", "")
+    match = _FULL_AMOUNT_RE.fullmatch(text)
+    if not match:
+        return None
+    cleaned = re.sub(r"[,\s]+", "", match.group("number"))
     try:
-        amt = Decimal(cleaned)
+        amt = Decimal(cleaned).quantize(_CENT)
         if amt <= 0:
             return None
         return amt
@@ -330,13 +371,19 @@ def extract_statement_total_debits(raw_result: dict | List[dict]) -> Decimal | N
     direct = raw_result.get("statement_total_debits")
     if direct is not None:
         if isinstance(direct, Decimal):
-            return direct if direct > 0 else None
+            return direct.quantize(_CENT) if direct > 0 else None
         return _clean_amount(str(direct))
 
-    for document in raw_result.get("documents", []):
-        for page in document.get("pages", []):
-            for block in page.get("blocks", []):
-                block_text = block.get("text", "")
+    for document in raw_result.get("documents") or []:
+        if not isinstance(document, dict):
+            continue
+        for page in document.get("pages") or []:
+            if not isinstance(page, dict):
+                continue
+            for block in page.get("blocks") or []:
+                if not isinstance(block, dict):
+                    continue
+                block_text = block.get("text") or ""
                 if not block_text:
                     continue
                 plain = re.sub(r"<[^>]+>", " ", block_text)
@@ -350,24 +397,50 @@ def extract_statement_total_debits(raw_result: dict | List[dict]) -> Decimal | N
     return None
 
 
-def parse_pdf_to_rows(raw_result: dict | List[dict]) -> List[ParsedPdfRow]:
+def parse_pdf_to_rows_with_stats(
+    raw_result: dict | List[dict],
+) -> tuple[List[ParsedPdfRow], int]:
+    """Parse Document AI results into rows and count skipped malformed rows."""
     rows: List[ParsedPdfRow] = []
+    skipped_malformed_rows = 0
     if isinstance(raw_result, list):
         for item in raw_result:
-            rows.append(ParsedPdfRow(**item))
-        return rows
+            if not isinstance(item, dict):
+                logger.warning("Skipping non-dict PDF row item: %r", item)
+                skipped_malformed_rows += 1
+                continue
+            try:
+                rows.append(ParsedPdfRow(**item))
+            except ValidationError as exc:
+                logger.warning("Skipping malformed PDF row: %s", exc)
+                skipped_malformed_rows += 1
+        return rows, skipped_malformed_rows
     if not isinstance(raw_result, dict):
-        return rows
-    # Backwards compatibility: raw_result.get("data", [])
+        return rows, skipped_malformed_rows
+    # Backwards compatibility: raw_result.get("data")
     if "data" in raw_result:
-        for item in raw_result.get("data", []):
-            rows.append(ParsedPdfRow(**item))
+        for item in raw_result.get("data") or []:
+            if not isinstance(item, dict):
+                logger.warning("Skipping non-dict PDF row item: %r", item)
+                skipped_malformed_rows += 1
+                continue
+            try:
+                rows.append(ParsedPdfRow(**item))
+            except ValidationError as exc:
+                logger.warning("Skipping malformed PDF row: %s", exc)
+                skipped_malformed_rows += 1
     # New path: documents -> pages -> blocks with HTML <table
     if "documents" in raw_result:
-        for document in raw_result.get("documents", []):
-            for page in document.get("pages", []):
-                for block in page.get("blocks", []):
-                    block_text = block.get("text", "")
+        for document in raw_result.get("documents") or []:
+            if not isinstance(document, dict):
+                continue
+            for page in document.get("pages") or []:
+                if not isinstance(page, dict):
+                    continue
+                for block in page.get("blocks") or []:
+                    if not isinstance(block, dict):
+                        continue
+                    block_text = block.get("text") or ""
                     if "<table" not in block_text.lower():
                         continue
                     parsed_rows = _parse_html_table(block_text)
@@ -397,16 +470,29 @@ def parse_pdf_to_rows(raw_result: dict | List[dict]) -> List[ParsedPdfRow]:
 
                         raw_text = " | ".join(parsed_row)
 
-                        rows.append(
-                            ParsedPdfRow(
-                                amount=amount,
-                                occurred_at=occurred_at,
-                                description=description,
-                                utr_id=utr_id,
-                                source="pdf_phonepe",
-                                payment_mode=payment_mode,
-                                transaction_type=transaction_type,
-                                raw_text=raw_text,
+                        try:
+                            rows.append(
+                                ParsedPdfRow(
+                                    amount=amount,
+                                    occurred_at=occurred_at,
+                                    description=description,
+                                    utr_id=utr_id,
+                                    source="pdf_phonepe",
+                                    payment_mode=payment_mode,
+                                    transaction_type=transaction_type,
+                                    raw_text=raw_text,
+                                )
                             )
-                        )
+                        except ValidationError as exc:
+                            logger.warning(
+                                "Skipping malformed OCR table row (%r): %s",
+                                raw_text,
+                                exc,
+                            )
+                            skipped_malformed_rows += 1
+    return rows, skipped_malformed_rows
+
+
+def parse_pdf_to_rows(raw_result: dict | List[dict]) -> List[ParsedPdfRow]:
+    rows, _ = parse_pdf_to_rows_with_stats(raw_result)
     return rows

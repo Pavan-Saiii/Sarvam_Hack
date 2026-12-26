@@ -12,6 +12,8 @@ from app.services.sarvam import DocumentAIError, SarvamServiceError
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
+MAX_PDF_UPLOAD_BYTES = 20 * 1024 * 1024
+
 
 @router.post("/pdf", response_model=PdfIngestionSummary)
 async def import_pdf(
@@ -26,6 +28,11 @@ async def import_pdf(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded PDF file is empty.",
+        )
+    if len(file_bytes) > MAX_PDF_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Uploaded PDF file exceeds the 20 MB limit.",
         )
 
     try:
@@ -48,6 +55,7 @@ async def import_pdf(
             db,
             batch.rows,
             statement_total_debits=batch.statement_total_debits,
+            skipped_malformed_rows=batch.skipped_malformed_rows,
             ai_judge=ai_judge,
         )
         db.commit()

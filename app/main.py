@@ -4,7 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api.routes import analytics, expenses, imports, review
+from app.api.routes import analytics, chat, expenses, imports, review
 from app.db.session import get_db
 
 app = FastAPI(title="Sarvam Expense Tracker")
@@ -21,6 +21,7 @@ app.include_router(expenses.router)
 app.include_router(imports.router)
 app.include_router(review.router)
 app.include_router(analytics.router)
+app.include_router(chat.router)
 
 
 @app.get("/health")

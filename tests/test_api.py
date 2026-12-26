@@ -363,6 +363,32 @@ def test_pdf_import_reconciliation_noise_checksum_and_reupload(
     assert sm["checksum_passed"] is False
     assert Decimal(sm["discrepancy"]) == Decimal("-10.00")
 
+    # Malformed OCR rows propagate without inflating total_rows and fail checksum when statement total is missing
+    malformed_batch = ParsedPdfBatch(
+        rows=[
+            ParsedPdfRow(
+                amount=Decimal("55.00"),
+                occurred_at=_utc(2026, 12, 23, 10, 0),
+                description="GOOD ROW",
+                utr_id="UTR_MALFORMED_CHECK_55",
+            )
+        ],
+        statement_total_debits=None,
+        skipped_malformed_rows=2,
+    )
+    app.dependency_overrides[get_pdf_parser] = lambda: (
+        lambda data, filename: malformed_batch
+    )
+    malformed = client.post(
+        "/imports/pdf",
+        files={"file": ("malformed.pdf", b"%PDF-fake", "application/pdf")},
+    )
+    assert malformed.status_code == 200
+    smal = malformed.json()
+    assert smal["total_rows"] == 1
+    assert smal["skipped_malformed_rows"] == 2
+    assert smal["checksum_passed"] is False
+
 
 def test_review_queue_and_resolve_merge(
     client: TestClient, db_session: Session
@@ -564,6 +590,18 @@ def test_analytics_summary_endpoint(
         status=ExpenseStatus.DRAFT.value,
         transaction_type=TransactionType.EXPENSE.value,
     )
+    unknown_card = Expense(
+        amount=Decimal("75.00"),
+        occurred_at=datetime(2026, 11, 17, 15, 0, tzinfo=IST).astimezone(
+            timezone.utc
+        ),
+        description="Card fee",
+        category=None,
+        source="voice",
+        payment_mode=PaymentMode.UNKNOWN.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
     excluded = [
         Expense(
             amount=Decimal("5000.00"),
@@ -584,7 +622,7 @@ def test_analytics_summary_endpoint(
             transaction_type=TransactionType.IGNORED.value,
         ),
     ]
-    db_session.add_all([dinner, payback_next_month, cash_chai, uncategorized, *excluded])
+    db_session.add_all([dinner, payback_next_month, cash_chai, uncategorized, unknown_card, *excluded])
     db_session.flush()
     payback_next_month.parent_transaction_id = dinner.id
     db_session.flush()
@@ -594,14 +632,21 @@ def test_analytics_summary_endpoint(
     data = resp.json()
     assert data["year"] == 2026
     assert data["month"] == 11
-    assert Decimal(data["gross_spend"]) == Decimal("1340.00")
+    assert Decimal(data["gross_spend"]) == Decimal("1415.00")
     assert Decimal(data["total_reimbursed"]) == Decimal("400.00")
-    assert Decimal(data["net_spend"]) == Decimal("940.00")
+    assert Decimal(data["net_spend"]) == Decimal("1015.00")
     assert Decimal(data["upi_total"]) == Decimal("1300.00")
     assert Decimal(data["cash_total"]) == Decimal("40.00")
+    assert Decimal(data["unknown_total"]) == Decimal("75.00")
+    assert (
+        Decimal(data["upi_total"])
+        + Decimal(data["cash_total"])
+        + Decimal(data["unknown_total"])
+        == Decimal(data["gross_spend"])
+    )
     assert data["category_breakdown"] == [
         {"category": "Food", "total": "1200.00"},
-        {"category": "Uncategorized", "total": "100.00"},
+        {"category": "Uncategorized", "total": "175.00"},
         {"category": "Snacks", "total": "40.00"},
     ]
     parsed_vt = datetime.fromisoformat(data["verified_through"])
@@ -702,3 +747,490 @@ def test_expense_fk_integrity_error_and_max_length_validation(client: TestClient
 
     long_src = client.patch(f"/expenses/{exp_id}", json={"source": "s" * 51})
     assert long_src.status_code == 422
+
+    # --- Additional edge-case coverage ---
+
+
+def test_pdf_import_empty_upload_returns_400(client: TestClient) -> None:
+    resp = client.post(
+        "/imports/pdf",
+        files={"file": ("empty.pdf", b"", "application/pdf")},
+    )
+    assert resp.status_code == 400
+
+
+def test_expenses_and_reimbursement_missing_ids_return_404(client: TestClient) -> None:
+    missing_id = str(uuid4())
+    assert (
+        client.patch(f"/expenses/{missing_id}", json={"description": "nope"}).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/expenses/{missing_id}/link-reimbursement",
+            json={"reimbursement_id": str(uuid4())},
+        ).status_code
+        == 404
+    )
+
+
+def test_analytics_summary_empty_month_and_invalid_month(client: TestClient) -> None:
+    empty = client.get("/analytics/summary", params={"year": 2025, "month": 1})
+    assert empty.status_code == 200
+    data = empty.json()
+    assert Decimal(data["gross_spend"]) == Decimal("0.00")
+    assert Decimal(data["net_spend"]) == Decimal("0.00")
+    assert data["category_breakdown"] == []
+    assert data["verified_through"] is None
+
+    bad_month = client.get("/analytics/summary", params={"year": 2026, "month": 13})
+    assert bad_month.status_code == 422
+
+
+def test_invalid_uuid_path_returns_422(client: TestClient) -> None:
+    assert client.patch("/expenses/not-a-uuid", json={"description": "x"}).status_code == 422
+    assert (
+        client.post(
+            "/review/not-a-uuid/resolve",
+            json={"action": "merge", "target_draft_id": str(uuid4())},
+        ).status_code
+        == 422
+    )
+
+
+
+def test_review_resolve_guards_and_keep_both_isolation(
+    client: TestClient, db_session: Session
+) -> None:
+    ts = _utc(2026, 12, 22, 10, 0)
+    review_row = Expense(
+        amount=Decimal("100.00"),
+        occurred_at=ts,
+        description="UPI SHOP",
+        utr_id="UTR_GUARD_REVIEW",
+        source="pdf_phonepe",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.NEEDS_REVIEW.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
+    cash_draft = Expense(
+        amount=Decimal("100.00"),
+        occurred_at=ts,
+        description="cash snack",
+        source="voice",
+        payment_mode=PaymentMode.CASH.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
+    wrong_amount_draft = Expense(
+        amount=Decimal("200.00"),
+        occurred_at=ts,
+        description="different amount",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
+    wrong_type_draft = Expense(
+        amount=Decimal("100.00"),
+        occurred_at=ts,
+        description="friend payback",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.INCOME.value,
+    )
+    unrelated_matching_draft = Expense(
+        amount=Decimal("100.00"),
+        occurred_at=ts,
+        description="unrelated upi draft",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
+    db_session.add_all(
+        [
+            review_row,
+            cash_draft,
+            wrong_amount_draft,
+            wrong_type_draft,
+            unrelated_matching_draft,
+        ]
+    )
+    db_session.flush()
+
+    # GET /review should only surface matching amount, non-cash, same transaction_type
+    queue = client.get("/review")
+    assert queue.status_code == 200
+    items = queue.json()
+    assert len(items) == 1
+    assert [c["id"] for c in items[0]["candidates"]] == [str(unrelated_matching_draft.id)]
+
+    # Reject cash draft merge -> 400
+    resp_cash = client.post(
+        f"/review/{review_row.id}/resolve",
+        json={"action": "merge", "target_draft_id": str(cash_draft.id)},
+    )
+    assert resp_cash.status_code == 400
+
+    # Reject amount mismatch -> 400
+    resp_amt = client.post(
+        f"/review/{review_row.id}/resolve",
+        json={"action": "merge", "target_draft_id": str(wrong_amount_draft.id)},
+    )
+    assert resp_amt.status_code == 400
+
+    # Reject transaction_type mismatch -> 400
+    resp_type = client.post(
+        f"/review/{review_row.id}/resolve",
+        json={"action": "merge", "target_draft_id": str(wrong_type_draft.id)},
+    )
+    assert resp_type.status_code == 400
+
+    # keep_both without target_draft_id must NOT verify unrelated_matching_draft
+    resp_keep = client.post(
+        f"/review/{review_row.id}/resolve",
+        json={"action": "keep_both"},
+    )
+    assert resp_keep.status_code == 200
+    assert resp_keep.json()["verified_ids"] == [str(review_row.id)]
+
+    db_session.refresh(unrelated_matching_draft)
+    assert unrelated_matching_draft.status == ExpenseStatus.DRAFT.value
+
+
+def test_expenses_parent_transaction_id_validation(client: TestClient) -> None:
+    non_split = client.post(
+        "/expenses",
+        json={
+            "amount": "200.00",
+            "occurred_at": _utc(2026, 12, 20, 10, 0).isoformat(),
+            "description": "Solo meal",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "expense",
+            "is_split": False,
+        },
+    ).json()
+    deleted_split = client.post(
+        "/expenses",
+        json={
+            "amount": "500.00",
+            "occurred_at": _utc(2026, 12, 20, 10, 0).isoformat(),
+            "description": "Deleted split",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "expense",
+            "is_split": True,
+        },
+    ).json()
+    assert client.patch(
+        f"/expenses/{deleted_split['id']}", json={"is_deleted": True}
+    ).status_code == 200
+
+    valid_split = client.post(
+        "/expenses",
+        json={
+            "amount": "800.00",
+            "occurred_at": _utc(2026, 12, 20, 10, 0).isoformat(),
+            "description": "Valid split",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "expense",
+            "is_split": True,
+        },
+    ).json()
+
+    split_income = client.post(
+        "/expenses",
+        json={
+            "amount": "400.00",
+            "occurred_at": _utc(2026, 12, 20, 10, 0).isoformat(),
+            "description": "Split non-expense",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "income",
+            "is_split": True,
+        },
+    ).json()
+
+    # POST with non-expense split parent -> 400
+    assert (
+        client.post(
+            "/expenses",
+            json={
+                "amount": "100.00",
+                "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+                "description": "Payback",
+                "source": "manual",
+                "payment_mode": "upi",
+                "status": "verified",
+                "transaction_type": "reimbursement",
+                "parent_transaction_id": split_income["id"],
+            },
+        ).status_code
+        == 400
+    )
+
+    # POST with non-split parent -> 400
+    assert (
+        client.post(
+            "/expenses",
+            json={
+                "amount": "100.00",
+                "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+                "description": "Payback",
+                "source": "manual",
+                "payment_mode": "upi",
+                "status": "verified",
+                "transaction_type": "reimbursement",
+                "parent_transaction_id": non_split["id"],
+            },
+        ).status_code
+        == 400
+    )
+
+    # POST with deleted split parent -> 400
+    assert (
+        client.post(
+            "/expenses",
+            json={
+                "amount": "100.00",
+                "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+                "description": "Payback",
+                "source": "manual",
+                "payment_mode": "upi",
+                "status": "verified",
+                "transaction_type": "reimbursement",
+                "parent_transaction_id": deleted_split["id"],
+            },
+        ).status_code
+        == 400
+    )
+
+    # POST with valid split parent -> 201
+    payback = client.post(
+        "/expenses",
+        json={
+            "amount": "200.00",
+            "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+            "description": "Payback",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "reimbursement",
+            "parent_transaction_id": valid_split["id"],
+        },
+    )
+    assert payback.status_code == 201
+
+    # PATCH self-link -> 400
+    assert (
+        client.patch(
+            f"/expenses/{valid_split['id']}",
+            json={"parent_transaction_id": valid_split["id"]},
+        ).status_code
+        == 400
+    )
+
+    # PATCH non-split parent -> 400
+    assert (
+        client.patch(
+            f"/expenses/{payback.json()['id']}",
+            json={"parent_transaction_id": non_split["id"]},
+        ).status_code
+        == 400
+    )
+
+    # PATCH deleted split parent -> 400
+    assert (
+        client.patch(
+            f"/expenses/{payback.json()['id']}",
+            json={"parent_transaction_id": deleted_split["id"]},
+        ).status_code
+        == 400
+    )
+
+    # PATCH non-expense split parent -> 400
+    assert (
+        client.patch(
+            f"/expenses/{payback.json()['id']}",
+            json={"parent_transaction_id": split_income["id"]},
+        ).status_code
+        == 400
+    )
+
+
+def test_expenses_child_invariants_and_block_unsplit_with_children(
+    client: TestClient,
+) -> None:
+    parent = client.post(
+        "/expenses",
+        json={
+            "amount": "1000.00",
+            "occurred_at": _utc(2026, 12, 20, 10, 0).isoformat(),
+            "description": "Group dinner",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "expense",
+            "is_split": True,
+        },
+    ).json()
+
+    # POST: child with is_split=True and parent_transaction_id -> 400
+    assert (
+        client.post(
+            "/expenses",
+            json={
+                "amount": "300.00",
+                "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+                "description": "Split child",
+                "source": "manual",
+                "payment_mode": "upi",
+                "status": "verified",
+                "transaction_type": "reimbursement",
+                "is_split": True,
+                "parent_transaction_id": parent["id"],
+            },
+        ).status_code
+        == 400
+    )
+
+    # POST: child with transaction_type="expense" and parent_transaction_id -> 400
+    assert (
+        client.post(
+            "/expenses",
+            json={
+                "amount": "300.00",
+                "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+                "description": "Expense child",
+                "source": "manual",
+                "payment_mode": "upi",
+                "status": "verified",
+                "transaction_type": "expense",
+                "is_split": False,
+                "parent_transaction_id": parent["id"],
+            },
+        ).status_code
+        == 400
+    )
+
+    # Create valid reimbursement child linked to parent
+    child = client.post(
+        "/expenses",
+        json={
+            "amount": "300.00",
+            "occurred_at": _utc(2026, 12, 20, 11, 0).isoformat(),
+            "description": "Valid payback",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "reimbursement",
+            "parent_transaction_id": parent["id"],
+        },
+    )
+    assert child.status_code == 201
+    child_id = child.json()["id"]
+
+    # PATCH: flipping child to is_split=True or transaction_type="expense" -> 400
+    assert (
+        client.patch(f"/expenses/{child_id}", json={"is_split": True}).status_code
+        == 400
+    )
+    assert (
+        client.patch(
+            f"/expenses/{child_id}", json={"transaction_type": "expense"}
+        ).status_code
+        == 400
+    )
+
+    # PATCH: flipping parent is_split=False while active child exists -> 400
+    assert (
+        client.patch(f"/expenses/{parent['id']}", json={"is_split": False}).status_code
+        == 400
+    )
+
+    # Soft-delete child, then parent can flip is_split=False -> 200
+    assert (
+        client.patch(f"/expenses/{child_id}", json={"is_deleted": True}).status_code
+        == 200
+    )
+    assert (
+        client.patch(f"/expenses/{parent['id']}", json={"is_split": False}).status_code
+        == 200
+    )
+
+
+def test_oversized_pdf_and_voice_uploads_return_413(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.routes import expenses as expenses_route
+    from app.api.routes import imports as imports_route
+
+    assert imports_route.MAX_PDF_UPLOAD_BYTES == 20 * 1024 * 1024
+    assert expenses_route.MAX_AUDIO_UPLOAD_BYTES == 15 * 1024 * 1024
+
+    monkeypatch.setattr(imports_route, "MAX_PDF_UPLOAD_BYTES", 16)
+    monkeypatch.setattr(expenses_route, "MAX_AUDIO_UPLOAD_BYTES", 16)
+
+    pdf_called = False
+    voice_called = False
+
+    def fail_if_pdf_called(data: bytes, filename: str) -> ParsedPdfBatch:
+        nonlocal pdf_called
+        pdf_called = True
+        return ParsedPdfBatch(rows=[])
+
+    def fail_if_voice_called(data: bytes, filename: str) -> list[ParsedVoiceExpense]:
+        nonlocal voice_called
+        voice_called = True
+        return []
+
+    app.dependency_overrides[get_pdf_parser] = lambda: fail_if_pdf_called
+    app.dependency_overrides[get_voice_parser] = lambda: fail_if_voice_called
+
+    pdf_resp = client.post(
+        "/imports/pdf",
+        files={"file": ("big.pdf", b"x" * 17, "application/pdf")},
+    )
+    assert pdf_resp.status_code == 413
+    assert pdf_called is False
+
+    voice_resp = client.post(
+        "/expenses/voice",
+        files={"file": ("big.wav", b"x" * 17, "audio/wav")},
+    )
+    assert voice_resp.status_code == 413
+    assert voice_called is False
+
+
+def test_review_resolve_keep_both_rejects_self_target_draft_id(
+    client: TestClient, db_session: Session
+) -> None:
+    review_row = Expense(
+        amount=Decimal("150.00"),
+        occurred_at=_utc(2026, 12, 22, 12, 0),
+        description="UPI CAFE",
+        utr_id="UTR_SELF_KEEP_BOTH",
+        source="pdf_phonepe",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.NEEDS_REVIEW.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
+    db_session.add(review_row)
+    db_session.flush()
+
+    resp = client.post(
+        f"/review/{review_row.id}/resolve",
+        json={"action": "keep_both", "target_draft_id": str(review_row.id)},
+    )
+    assert resp.status_code == 400
+    db_session.refresh(review_row)
+    assert review_row.status == ExpenseStatus.NEEDS_REVIEW.value
+

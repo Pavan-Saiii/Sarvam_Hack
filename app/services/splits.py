@@ -3,7 +3,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.timezone import to_utc
@@ -19,12 +19,22 @@ class NetSpendSummary(BaseModel):
     net_spend: Decimal
     upi_total: Decimal
     cash_total: Decimal
+    unknown_total: Decimal
 
 
 def _quantize(value: Decimal | None) -> Decimal:
     if value is None:
         return ZERO
     return Decimal(value).quantize(CENT)
+
+
+_ALLOWED_PAYBACK_TYPES = frozenset(
+    {
+        TransactionType.INCOME.value,
+        TransactionType.REIMBURSEMENT.value,
+        TransactionType.REFUND.value,
+    }
+)
 
 
 def link_reimbursement(
@@ -47,6 +57,12 @@ def link_reimbursement(
     reimbursement = db.get(Expense, reimbursement_id)
     if reimbursement is None or reimbursement.is_deleted:
         raise ValueError(f"Active reimbursement transaction {reimbursement_id} not found")
+    if reimbursement.is_split:
+        raise ValueError("A split expense cannot be linked as a reimbursement")
+    if reimbursement.transaction_type not in _ALLOWED_PAYBACK_TYPES:
+        raise ValueError(
+            "Only income, reimbursement, or refund transactions can be linked as paybacks"
+        )
 
     reimbursement.transaction_type = TransactionType.REIMBURSEMENT.value
     reimbursement.parent_transaction_id = parent.id
@@ -79,26 +95,43 @@ def calculate_net_spend(
         Expense.occurred_at < end,
     )
 
-    gross_spend = _quantize(
-        db.scalar(select(func.coalesce(func.sum(Expense.amount), 0)).where(*expense_in_range))
-    )
-
-    upi_total = _quantize(
-        db.scalar(
-            select(func.coalesce(func.sum(Expense.amount), 0)).where(
-                *expense_in_range,
-                Expense.payment_mode == PaymentMode.UPI.value,
-            )
-        )
-    )
-
-    cash_total = _quantize(
-        db.scalar(
-            select(func.coalesce(func.sum(Expense.amount), 0)).where(
-                *expense_in_range,
-                Expense.payment_mode == PaymentMode.CASH.value,
-            )
-        )
+    gross_row = db.execute(
+        select(
+            func.coalesce(func.sum(Expense.amount), 0),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (Expense.payment_mode == PaymentMode.UPI.value, Expense.amount),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (Expense.payment_mode == PaymentMode.CASH.value, Expense.amount),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Expense.payment_mode == PaymentMode.UNKNOWN.value,
+                            Expense.amount,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+        ).where(*expense_in_range)
+    ).one()
+    gross_spend, upi_total, cash_total, unknown_total = (
+        _quantize(value) for value in gross_row
     )
 
     parent_ids_subquery = select(Expense.id).where(*expense_in_range)
@@ -138,4 +171,5 @@ def calculate_net_spend(
         net_spend=net_spend,
         upi_total=upi_total,
         cash_total=cash_total,
+        unknown_total=unknown_total,
     )

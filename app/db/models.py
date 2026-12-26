@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -110,4 +111,24 @@ class Expense(Base):
         ForeignKey("expenses.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+
+
+class BudgetSettings(Base):
+    __tablename__ = "budget_settings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+    period: Mapped[str] = mapped_column(String(10), nullable=False, default="week")
+    spend_limit: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("5000.00")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
     )
