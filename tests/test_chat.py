@@ -676,3 +676,83 @@ def test_chat_post_owns_transcript_and_budget_snapshot(client: TestClient) -> No
     assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("5000.00")
     sent_messages = instance._call.call_args.args[0]
     assert sent_messages[1] == {"role": "user", "content": "Approve my snack"}
+def test_chat_post_action_update_budget_limit_only(client: TestClient) -> None:
+    with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+        MockClient.return_value._call.return_value = {
+            "reply": "Updated your budget limit.",
+            "action": "update_budget",
+            "spend_limit": "7500.00",
+        }
+        resp = client.post("/chat/chat", data={"message": "Set my limit to 7500"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["action_taken"] == "updated budget settings"
+    assert data["budget_snapshot"]["period"] == "week"
+    assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("7500.00")
+
+
+def test_chat_post_action_update_budget_period_only(client: TestClient) -> None:
+    with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+        MockClient.return_value._call.return_value = {
+            "reply": "Switched to monthly budget.",
+            "action": "update_budget",
+            "period": "month",
+        }
+        resp = client.post("/chat/chat", data={"message": "Switch budget to month"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["action_taken"] == "updated budget settings"
+    assert data["budget_snapshot"]["period"] == "month"
+    assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("5000.00")
+
+
+def test_chat_post_action_update_budget_both(client: TestClient) -> None:
+    with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+        MockClient.return_value._call.return_value = {
+            "reply": "Updated period and limit.",
+            "action": "update_budget",
+            "period": "month",
+            "spend_limit": 12000,
+        }
+        resp = client.post(
+            "/chat/chat",
+            data={"message": "Set my monthly budget to 12000"},
+        )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["action_taken"] == "updated budget settings"
+    assert data["budget_snapshot"]["period"] == "month"
+    assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("12000.00")
+
+
+@pytest.mark.parametrize("bad_limit", [0, -500, "0", "-10.50"])
+def test_chat_post_action_update_budget_invalid_limit(
+    client: TestClient, bad_limit: int | str
+) -> None:
+    with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+        MockClient.return_value._call.return_value = {
+            "reply": "Trying to update budget.",
+            "action": "update_budget",
+            "spend_limit": bad_limit,
+        }
+        resp = client.post("/chat/chat", data={"message": "Set limit"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["action_taken"] is None
+    assert "Could not complete action:" in data["reply"]
+    assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("5000.00")
+
+
+def test_chat_post_action_update_budget_invalid_period(client: TestClient) -> None:
+    with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+        MockClient.return_value._call.return_value = {
+            "reply": "Trying to update period.",
+            "action": "update_budget",
+            "period": "year",
+        }
+        resp = client.post("/chat/chat", data={"message": "Switch to yearly"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["action_taken"] is None
+    assert "Could not complete action:" in data["reply"]
+    assert data["budget_snapshot"]["period"] == "week"

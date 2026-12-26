@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
@@ -57,7 +58,21 @@ def _get_or_create_budget(db: Session) -> BudgetSettings:
         db.commit()
         db.refresh(settings)
     return settings
-
+def _apply_budget_update(
+    db: Session,
+    settings: BudgetSettings,
+    period: BudgetPeriod | None,
+    spend_limit: Decimal | None,
+) -> BudgetSettings:
+    if period is not None:
+        settings.period = period.value
+    if spend_limit is not None:
+        settings.spend_limit = spend_limit
+    settings.updated_at = datetime.now(timezone.utc)
+    settings = db.merge(settings)
+    db.commit()
+    db.refresh(settings)
+    return settings
 
 def _compute_period_bounds(period: BudgetPeriod, reference_date: date | None = None) -> tuple[datetime, datetime]:
     if period == BudgetPeriod.WEEK:
@@ -256,12 +271,16 @@ def _build_chat_messages(
     system_content = (
         "You are a personal finance assistant for an expense tracker. "
         "Answer the user's question using the provided context. "
-        "You may also perform actions on drafted expenses. "
+        "You may also perform actions on drafted expenses or update budget settings. "
         "If you want to approve a draft expense, set action='approve_expense' and include expense_id. "
         "If you want to delete a draft expense, set action='delete_expense' and include expense_id. "
+        "If you want to update budget settings, set action='update_budget' and include optional "
+        "period ('week' or 'month') and/or optional spend_limit (number or numeric string > 0). "
         "Only return approve_expense or delete_expense using an exact Draft ID listed above. "
         "If the user's request is ambiguous (e.g., multiple drafts match), ask which one instead of guessing. "
-        "Return ONLY a JSON object with keys: reply (string), action (optional string), expense_id (optional UUID string)."
+        "Return ONLY a JSON object with keys: reply (string), action (optional string), "
+        "expense_id (optional UUID string), period (optional 'week' or 'month'), "
+        "spend_limit (optional positive number or numeric string)."
     )
     return [
         {
@@ -271,8 +290,9 @@ def _build_chat_messages(
         {"role": "user", "content": user_message},
     ]
 
-
-def _validate_chat_output(raw: Any) -> tuple[ChatResponse, str | None, str | None]:
+def _validate_chat_output(
+    raw: Any,
+) -> tuple[ChatResponse, str | None, str | None, Any, Any]:
     if not isinstance(raw, dict):
         raise LLMParseError("LLM returned non-dict output.")
     reply = str(raw.get("reply", "")).strip()
@@ -281,6 +301,8 @@ def _validate_chat_output(raw: Any) -> tuple[ChatResponse, str | None, str | Non
     action = raw.get("action")
     requested_action: str | None = None
     requested_expense_id: str | None = None
+    requested_period: Any = None
+    requested_spend_limit: Any = None
     if action:
         expense_id_val = raw.get("expense_id")
         if action in ("approve_expense", "delete_expense") and expense_id_val is not None:
@@ -288,6 +310,16 @@ def _validate_chat_output(raw: Any) -> tuple[ChatResponse, str | None, str | Non
             requested_expense_id = str(expense_id_val).strip()
             if not requested_expense_id:
                 raise LLMParseError(f"Empty expense_id for action: {action}")
+        elif action == "update_budget":
+            period_val = raw.get("period")
+            spend_limit_val = raw.get("spend_limit")
+            if period_val is None and spend_limit_val is None:
+                raise LLMParseError(
+                    "update_budget action requires at least one of 'period' or 'spend_limit'."
+                )
+            requested_action = action
+            requested_period = period_val
+            requested_spend_limit = spend_limit_val
         else:
             raise LLMParseError(f"Unknown or incomplete action: {action}")
     response = ChatResponse(
@@ -296,7 +328,13 @@ def _validate_chat_output(raw: Any) -> tuple[ChatResponse, str | None, str | Non
         action_taken=None,
         budget_snapshot=None,
     )
-    return response, requested_action, requested_expense_id
+    return (
+        response,
+        requested_action,
+        requested_expense_id,
+        requested_period,
+        requested_spend_limit,
+    )
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
@@ -362,9 +400,14 @@ async def chat(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"LLM output invalid: {exc}",
         ) from exc
-
     try:
-        response, requested_action, requested_expense_id = _validate_chat_output(raw)
+        (
+            response,
+            requested_action,
+            requested_expense_id,
+            requested_period,
+            requested_spend_limit,
+        ) = _validate_chat_output(raw)
     except LLMParseError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -372,7 +415,8 @@ async def chat(
         ) from exc
 
     mutated_expense: Expense | None = None
-    if requested_action and requested_expense_id:
+    updated_budget = False
+    if requested_action in ("approve_expense", "delete_expense") and requested_expense_id:
         verb = "approved" if requested_action == "approve_expense" else "deleted"
         try:
             expense_id = UUID(requested_expense_id)
@@ -403,11 +447,53 @@ async def chat(
                 db.refresh(target)
                 mutated_expense = target
                 response.action_taken = f"{verb} expense {target.id}"
+    elif requested_action == "update_budget":
+        parsed_period: BudgetPeriod | None = None
+        parsed_spend_limit: Decimal | None = None
+        validation_error: str | None = None
+
+        if requested_period is not None:
+            try:
+                parsed_period = BudgetPeriod(str(requested_period).strip().lower())
+            except ValueError:
+                validation_error = (
+                    f"invalid period '{requested_period}' (expected 'week' or 'month')"
+                )
+
+        if validation_error is None and requested_spend_limit is not None:
+            if isinstance(requested_spend_limit, bool):
+                validation_error = (
+                    f"invalid spend_limit '{requested_spend_limit}' (must be a number > 0)"
+                )
+            else:
+                try:
+                    parsed_spend_limit = Decimal(str(requested_spend_limit).strip())
+                except (InvalidOperation, ValueError):
+                    validation_error = (
+                        f"invalid spend_limit '{requested_spend_limit}' (must be a number > 0)"
+                    )
+                else:
+                    if not parsed_spend_limit.is_finite() or parsed_spend_limit <= 0:
+                        validation_error = (
+                            f"invalid spend_limit '{requested_spend_limit}' (must be > 0)"
+                        )
+
+        if validation_error is not None:
+            response.reply = (
+                f"{response.reply}\n\nCould not complete action: {validation_error}."
+            )
+        else:
+            settings = _apply_budget_update(
+                db, settings, parsed_period, parsed_spend_limit
+            )
+            budget_period = BudgetPeriod(settings.period)
+            updated_budget = True
+            response.action_taken = "updated budget settings"
 
     response.transcript = transcript.strip() or None
     response.budget_snapshot = (
         _compute_context_snapshot(db, budget_period)
-        if mutated_expense is not None
+        if (mutated_expense is not None or updated_budget)
         else snapshot
     )
     response.status = mutated_expense.status if mutated_expense else None
@@ -669,12 +755,5 @@ def update_budget_settings(
         settings = _get_or_create_budget(db)
     except SarvamAPIError as exc:
         raise HTTPException(status_code=502, detail=f"Budget settings unavailable: {exc}") from exc
-    if payload.period is not None:
-        settings.period = payload.period.value
-    if payload.spend_limit is not None:
-        settings.spend_limit = payload.spend_limit
-    settings.updated_at = datetime.now(timezone.utc)
-    settings = db.merge(settings)
-    db.commit()
-    db.refresh(settings)
-    return settings
+    return _apply_budget_update(db, settings, payload.period, payload.spend_limit)
+
