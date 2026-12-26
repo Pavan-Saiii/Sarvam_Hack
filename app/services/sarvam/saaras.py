@@ -11,7 +11,7 @@ def transcribe_audio(
         file=file,
         language_code=language_code,
         mode=mode,
-        model="saaras:v3",
+        model="saaras:v4",
     )
     transcript = resp.transcript
     detected_language = resp.language_code
