@@ -122,13 +122,93 @@ def _compute_context_snapshot(db: Session, period: BudgetPeriod) -> BudgetSnapsh
         pending_draft_count=int(pending_draft_count),
     )
 
+def _get_chat_context_details(
+    db: Session,
+    start_utc: datetime,
+    end_utc: datetime,
+) -> dict[str, Any]:
+    draft_stmt = (
+        select(
+            Expense.id,
+            Expense.amount,
+            Expense.description,
+            Expense.category,
+            Expense.occurred_at,
+        )
+        .where(
+            Expense.is_deleted.is_(False),
+            Expense.status == ExpenseStatus.DRAFT.value,
+        )
+        .order_by(Expense.occurred_at.desc())
+        .limit(15)
+    )
+    pending_drafts = db.execute(draft_stmt).all()
+
+    category_expr = func.coalesce(Expense.category, "Uncategorized")
+    category_stmt = (
+        select(
+            category_expr.label("category"),
+            func.sum(Expense.amount).label("total"),
+        )
+        .where(
+            Expense.is_deleted.is_(False),
+            Expense.transaction_type == TransactionType.EXPENSE.value,
+            Expense.occurred_at >= start_utc,
+            Expense.occurred_at < end_utc,
+        )
+        .group_by(category_expr)
+        .order_by(func.sum(Expense.amount).desc(), category_expr.asc())
+    )
+    category_rows = db.execute(category_stmt).all()
+    category_totals = [
+        CategoryTotal(
+            category=row.category,
+            total=Decimal(row.total).quantize(Decimal("0.01")),
+        )
+        for row in category_rows
+    ]
+
+    recent_stmt = (
+        select(
+            Expense.id,
+            Expense.amount,
+            Expense.description,
+            Expense.category,
+            Expense.status,
+            Expense.occurred_at,
+        )
+        .where(
+            Expense.is_deleted.is_(False),
+            Expense.transaction_type == TransactionType.EXPENSE.value,
+            Expense.occurred_at >= start_utc,
+            Expense.occurred_at < end_utc,
+        )
+        .order_by(Expense.occurred_at.desc())
+        .limit(15)
+    )
+    recent_expenses = db.execute(recent_stmt).all()
+
+    return {
+        "pending_drafts": pending_drafts,
+        "category_totals": category_totals,
+        "recent_expenses": recent_expenses,
+    }
+
 
 def _build_chat_messages(
     user_message: str,
     transcript: str | None,
     snapshot: BudgetSnapshot,
+    context_details: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
+    details = context_details or {
+        "pending_drafts": [],
+        "category_totals": [],
+        "recent_expenses": [],
+    }
+    now_ist = to_ist(now_utc())
     context_lines = [
+        f"Current date (IST): {now_ist.strftime('%Y-%m-%d (%A)')}",
         f"Current period: {snapshot.period.value}",
         f"Spend limit: ₹{snapshot.spend_limit}",
         f"Current spend: ₹{snapshot.current_period_spend}",
@@ -138,22 +218,58 @@ def _build_chat_messages(
     ]
     if transcript:
         context_lines.append(f"Transcript: {transcript}")
+
+    pending_drafts = details["pending_drafts"]
+    context_lines.append("\nPending drafts:")
+    if pending_drafts:
+        for d in pending_drafts:
+            ist_date = to_ist(d.occurred_at).strftime("%Y-%m-%d")
+            category = d.category or "Uncategorized"
+            would_exceed = (snapshot.current_period_spend + Decimal(d.amount)) > snapshot.spend_limit
+            budget_note = "would exceed budget limit" if would_exceed else "within budget limit"
+            context_lines.append(
+                f"Draft ID: {d.id} | ₹{d.amount} | {d.description} | {category} | {ist_date} ({budget_note})"
+            )
+    else:
+        context_lines.append("None")
+
+    category_totals = details["category_totals"]
+    context_lines.append("\nCategory totals (current period):")
+    if category_totals:
+        for c in category_totals:
+            context_lines.append(f"- {c.category}: ₹{c.total}")
+    else:
+        context_lines.append("None")
+
+    recent_expenses = details["recent_expenses"]
+    context_lines.append("\nRecent expenses (current period):")
+    if recent_expenses:
+        for e in recent_expenses:
+            ist_date = to_ist(e.occurred_at).strftime("%Y-%m-%d")
+            category = e.category or "Uncategorized"
+            context_lines.append(
+                f"- ₹{e.amount} | {e.description} | {category} | {ist_date} | {e.status}"
+            )
+    else:
+        context_lines.append("None")
+
     system_content = (
         "You are a personal finance assistant for an expense tracker. "
         "Answer the user's question using the provided context. "
         "You may also perform actions on drafted expenses. "
         "If you want to approve a draft expense, set action='approve_expense' and include expense_id. "
         "If you want to delete a draft expense, set action='delete_expense' and include expense_id. "
-        "Return ONLY a JSON object with keys: reply (string), action (optional string), expense_id (optional UUID string), transcript (optional string), budget_snapshot (optional dict)."
+        "Only return approve_expense or delete_expense using an exact Draft ID listed above. "
+        "If the user's request is ambiguous (e.g., multiple drafts match), ask which one instead of guessing. "
+        "Return ONLY a JSON object with keys: reply (string), action (optional string), expense_id (optional UUID string)."
     )
-    messages = [
+    return [
         {
             "role": "system",
             "content": system_content + "\nContext:\n" + "\n".join(context_lines),
         },
         {"role": "user", "content": user_message},
     ]
-    return messages
 
 
 def _validate_chat_output(raw: Any) -> tuple[ChatResponse, str | None, str | None]:
@@ -174,21 +290,13 @@ def _validate_chat_output(raw: Any) -> tuple[ChatResponse, str | None, str | Non
                 raise LLMParseError(f"Empty expense_id for action: {action}")
         else:
             raise LLMParseError(f"Unknown or incomplete action: {action}")
-    snapshot_data = raw.get("budget_snapshot")
-    budget_snapshot: BudgetSnapshot | None = None
-    if snapshot_data and isinstance(snapshot_data, dict):
-        try:
-            budget_snapshot = BudgetSnapshot(**snapshot_data)
-        except Exception:
-            pass
     response = ChatResponse(
         reply=reply,
-        transcript=raw.get("transcript"),
+        transcript=None,
         action_taken=None,
-        budget_snapshot=budget_snapshot,
+        budget_snapshot=None,
     )
     return response, requested_action, requested_expense_id
-
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
@@ -219,10 +327,25 @@ async def chat(
             ) from exc
         transcript = result[0]
 
-    settings = _get_or_create_budget(db)
-    snapshot = _compute_context_snapshot(db, BudgetPeriod(settings.period))
+    effective_user_message = (user_message or "").strip() or (transcript or "").strip()
+    if not effective_user_message:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message or audio transcript is required.",
+        )
 
-    messages = _build_chat_messages(user_message, transcript, snapshot)
+    settings = _get_or_create_budget(db)
+    budget_period = BudgetPeriod(settings.period)
+    snapshot = _compute_context_snapshot(db, budget_period)
+    start_utc, end_utc = _compute_period_bounds(budget_period)
+    context_details = _get_chat_context_details(db, start_utc, end_utc)
+
+    messages = _build_chat_messages(
+        effective_user_message,
+        transcript.strip() or None,
+        snapshot,
+        context_details,
+    )
 
     client = _LLM105BClient()
     try:
@@ -281,10 +404,15 @@ async def chat(
                 mutated_expense = target
                 response.action_taken = f"{verb} expense {target.id}"
 
+    response.transcript = transcript.strip() or None
+    response.budget_snapshot = (
+        _compute_context_snapshot(db, budget_period)
+        if mutated_expense is not None
+        else snapshot
+    )
     response.status = mutated_expense.status if mutated_expense else None
     response.is_deleted = mutated_expense.is_deleted if mutated_expense else None
     return response
-
 
 @router.get("/nudges", response_model=ChatNudgesResponse)
 def get_nudges(db: Session = Depends(get_db)) -> ChatNudgesResponse:

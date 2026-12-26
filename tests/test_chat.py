@@ -578,3 +578,101 @@ def test_patch_budget_partial_updates_without_mock(client: TestClient) -> None:
     data2 = resp2.json()
     assert data2["period"] == "month"
     assert data2["spend_limit"] == "8000.00"
+def test_chat_post_injects_drafts_and_context_into_prompt(client: TestClient) -> None:
+    draft_resp = client.post(
+        "/expenses",
+        json={
+            "amount": "450.00",
+            "occurred_at": _utc(2026, 12, 25, 10, 0).isoformat(),
+            "description": "Coffee Beans",
+            "category": "Food",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    assert draft_resp.status_code == 201
+    draft_id = draft_resp.json()["id"]
+
+    with (
+        patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
+        instance = MockClient.return_value
+        instance._call.return_value = {"reply": "Found your draft."}
+        resp = client.post("/chat/chat", data={"message": "What drafts do I have?"})
+
+    assert resp.status_code == 200
+    sent_messages = instance._call.call_args.args[0]
+    system_prompt = sent_messages[0]["content"]
+    assert "Current date (IST): 2026-12-26 (Saturday)" in system_prompt
+    assert f"Draft ID: {draft_id} | ₹450.00 | Coffee Beans | Food | 2026-12-25" in system_prompt
+    assert "within budget limit" in system_prompt
+    assert "Only return approve_expense or delete_expense using an exact Draft ID listed above." in system_prompt
+
+
+def test_chat_post_empty_message_and_transcript_returns_400(client: TestClient) -> None:
+    resp = client.post("/chat/chat", data={"message": "   "})
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Message or audio transcript is required."
+
+    with patch("app.api.routes.chat.transcribe_audio", return_value=("   ", None)):
+        resp_audio = client.post(
+            "/chat/chat",
+            files={"audio": ("silent.wav", b"audio", "audio/wav")},
+        )
+    assert resp_audio.status_code == 400
+    assert resp_audio.json()["detail"] == "Message or audio transcript is required."
+
+
+def test_chat_post_owns_transcript_and_budget_snapshot(client: TestClient) -> None:
+    draft_resp = client.post(
+        "/expenses",
+        json={
+            "amount": "150.00",
+            "occurred_at": _utc(2026, 12, 25, 10, 0).isoformat(),
+            "description": "Snack",
+            "category": "Food",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "draft",
+            "transaction_type": "expense",
+        },
+    )
+    assert draft_resp.status_code == 201
+    draft_id = draft_resp.json()["id"]
+
+    with (
+        patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+        patch("app.api.routes.chat.transcribe_audio", return_value=("Approve my snack", None)),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
+        instance = MockClient.return_value
+        instance._call.return_value = {
+            "reply": "Approved your snack.",
+            "action": "approve_expense",
+            "expense_id": draft_id,
+            "transcript": "spoofed transcript",
+            "budget_snapshot": {
+                "period": "month",
+                "spend_limit": "99999.00",
+                "current_period_spend": "0.00",
+                "remaining_budget": "99999.00",
+                "today_logged_count": 99,
+                "pending_draft_count": 99,
+            },
+        }
+        resp = client.post(
+            "/chat/chat",
+            files={"audio": ("voice.wav", b"audio", "audio/wav")},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["transcript"] == "Approve my snack"
+    assert data["budget_snapshot"]["period"] == "week"
+    assert data["budget_snapshot"]["pending_draft_count"] == 0
+    assert Decimal(data["budget_snapshot"]["spend_limit"]) == Decimal("5000.00")
+    sent_messages = instance._call.call_args.args[0]
+    assert sent_messages[1] == {"role": "user", "content": "Approve my snack"}
