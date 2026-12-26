@@ -4,9 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import Expense, ExpenseStatus
+from app.db.models import Expense, ExpenseStatus, PaymentMode
 from app.db.session import get_db
 from app.schemas.expense import ExpenseResponse
 from app.services.reconciler import find_candidate_drafts
@@ -48,7 +49,9 @@ def list_review_items(
 
     items: list[ReviewItemResponse] = []
     for row in review_rows:
-        candidates = find_candidate_drafts(db, row.amount, row.occurred_at)
+        candidates = find_candidate_drafts(
+            db, row.amount, row.occurred_at, row.transaction_type
+        )
         items.append(
             ReviewItemResponse(
                 expense=ExpenseResponse.model_validate(row),
@@ -90,8 +93,8 @@ def resolve_review_item(
         draft = db.get(Expense, payload.target_draft_id)
         if draft is None or draft.is_deleted:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Target draft expense not found.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Target draft expense not found or deleted.",
             )
         if draft.id == review_row.id:
             raise HTTPException(
@@ -103,8 +106,26 @@ def resolve_review_item(
             or draft.utr_id is not None
         ):
             raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
+                status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Target expense is not an unmatched draft.",
+            )
+        if draft.amount != review_row.amount:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Target draft amount does not match the review expense amount.",
+            )
+        if draft.transaction_type != review_row.transaction_type:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Target draft transaction_type does not match the review expense.",
+            )
+        if (
+            review_row.payment_mode != PaymentMode.CASH.value
+            and draft.payment_mode == PaymentMode.CASH.value
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot merge a non-cash review expense into a cash draft.",
             )
 
         # Save official PDF fields, soft-delete duplicate PDF row and flush FIRST
@@ -124,7 +145,14 @@ def resolve_review_item(
         if not draft.description.strip():
             draft.description = pdf_desc
 
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Duplicate UTR conflict while resolving review item.",
+            ) from exc
         db.refresh(draft)
 
         return ReviewResolveResponse(
@@ -135,10 +163,13 @@ def resolve_review_item(
         )
 
     # action == "keep_both"
-    review_row.status = ExpenseStatus.VERIFIED.value
-    verified: list[Expense] = [review_row]
-
+    draft: Expense | None = None
     if payload.target_draft_id is not None:
+        if payload.target_draft_id == review_row.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="target_draft_id cannot match review_id.",
+            )
         draft = db.get(Expense, payload.target_draft_id)
         if draft is None or draft.is_deleted:
             raise HTTPException(
@@ -150,17 +181,21 @@ def resolve_review_item(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Target expense is not a draft.",
             )
+
+    review_row.status = ExpenseStatus.VERIFIED.value
+    verified: list[Expense] = [review_row]
+    if draft is not None:
         draft.status = ExpenseStatus.VERIFIED.value
         verified.append(draft)
-    else:
-        candidates = find_candidate_drafts(
-            db, review_row.amount, review_row.occurred_at
-        )
-        for candidate in candidates:
-            candidate.status = ExpenseStatus.VERIFIED.value
-            verified.append(candidate)
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Integrity conflict while resolving review item.",
+        ) from exc
     for expense in verified:
         db.refresh(expense)
 

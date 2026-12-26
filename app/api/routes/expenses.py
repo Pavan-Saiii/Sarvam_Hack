@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date
 from typing import NoReturn
 from uuid import UUID
@@ -18,6 +19,8 @@ from app.services.sarvam import LLMParseError, SarvamServiceError
 from app.services.splits import link_reimbursement
 
 router = APIRouter(prefix="/expenses", tags=["expenses"])
+
+MAX_AUDIO_UPLOAD_BYTES = 15 * 1024 * 1024
 
 _NON_NULLABLE_UPDATE_FIELDS = frozenset(
     {
@@ -73,6 +76,48 @@ def _raise_for_integrity_error(exc: IntegrityError) -> NoReturn:
     ) from exc
 
 
+def _validate_parent_transaction(
+    db: Session,
+    parent_id: UUID,
+    *,
+    self_id: UUID | None = None,
+) -> None:
+    if self_id is not None and parent_id == self_id:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="An expense cannot reference itself as parent_transaction_id.",
+        )
+    parent = db.get(Expense, parent_id)
+    if parent is None or parent.is_deleted:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="Referenced parent_transaction_id does not exist or is deleted.",
+        )
+    if not parent.is_split:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="Referenced parent_transaction_id must have is_split=True.",
+        )
+    if parent.transaction_type != TransactionType.EXPENSE.value:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="Referenced parent_transaction_id must have transaction_type='expense'.",
+        )
+
+
+def _validate_child_invariants(*, is_split: bool, transaction_type: str) -> None:
+    if is_split:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="A split transaction cannot have a parent_transaction_id.",
+        )
+    if transaction_type == TransactionType.EXPENSE.value:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="An expense transaction cannot have a parent_transaction_id.",
+        )
+
+
 @router.post(
     "",
     status_code=http_status.HTTP_201_CREATED,
@@ -83,6 +128,13 @@ def create_expense(
     db: Session = Depends(get_db),
 ) -> Expense:
     """Create a manual or draft expense entry."""
+    if payload.parent_transaction_id is not None:
+        _validate_child_invariants(
+            is_split=payload.is_split,
+            transaction_type=payload.transaction_type.value,
+        )
+        _validate_parent_transaction(db, payload.parent_transaction_id)
+
     expense = Expense(
         amount=payload.amount,
         occurred_at=payload.occurred_at,
@@ -125,9 +177,16 @@ async def create_expenses_from_voice(
             status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="Uploaded audio file is empty.",
         )
+    if len(audio_bytes) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=http_status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Uploaded audio file exceeds the 15 MB limit.",
+        )
 
     try:
-        parsed_items = voice_parser(audio_bytes, file.filename or "audio.wav")
+        parsed_items = await asyncio.to_thread(
+            voice_parser, audio_bytes, file.filename or "audio.wav"
+        )
     except LLMParseError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -211,12 +270,58 @@ def update_expense(
         )
 
     for field in payload.model_fields_set:
-        value = getattr(payload, field)
-        if field in _NON_NULLABLE_UPDATE_FIELDS and value is None:
+        if field in _NON_NULLABLE_UPDATE_FIELDS and getattr(payload, field) is None:
             raise HTTPException(
                 status_code=http_status.HTTP_400_BAD_REQUEST,
                 detail=f"Field '{field}' cannot be null.",
             )
+
+    effective_parent_id = (
+        payload.parent_transaction_id
+        if "parent_transaction_id" in payload.model_fields_set
+        else expense.parent_transaction_id
+    )
+    effective_is_split = (
+        bool(payload.is_split)
+        if "is_split" in payload.model_fields_set
+        else expense.is_split
+    )
+    effective_transaction_type = (
+        payload.transaction_type.value
+        if "transaction_type" in payload.model_fields_set
+        and payload.transaction_type is not None
+        else expense.transaction_type
+    )
+
+    if effective_parent_id is not None:
+        _validate_child_invariants(
+            is_split=effective_is_split,
+            transaction_type=effective_transaction_type,
+        )
+        if "parent_transaction_id" in payload.model_fields_set:
+            _validate_parent_transaction(
+                db,
+                effective_parent_id,
+                self_id=expense.id,
+            )
+
+    if expense.is_split and not effective_is_split:
+        has_active_children = db.scalar(
+            select(Expense.id)
+            .where(
+                Expense.parent_transaction_id == expense.id,
+                Expense.is_deleted.is_(False),
+            )
+            .limit(1)
+        )
+        if has_active_children is not None:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail="Cannot set is_split=False while active child transactions reference this expense.",
+            )
+
+    for field in payload.model_fields_set:
+        value = getattr(payload, field)
         if field in _ENUM_FIELDS and value is not None:
             value = value.value
         setattr(expense, field, value)

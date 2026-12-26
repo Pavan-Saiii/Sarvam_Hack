@@ -1,5 +1,6 @@
 from typing import Tuple
 
+import httpx
 from sarvamai.core.api_error import ApiError
 
 from app.services.sarvam.client import SarvamAPIError, get_sarvam_client
@@ -18,7 +19,7 @@ def transcribe_audio(
             mode=mode,
             model="saaras:v4",
         )
-    except ApiError as exc:
+    except (ApiError, httpx.HTTPError) as exc:
         raise SarvamAPIError(f"Sarvam speech_to_text.transcribe failed: {exc}") from exc
     transcript = resp.transcript
     detected_language = resp.language_code
@@ -35,7 +36,7 @@ def translate_audio(
             file=file,
             prompt=prompt,
         )
-    except ApiError as exc:
+    except (ApiError, httpx.HTTPError) as exc:
         raise SarvamAPIError(f"Sarvam speech_to_text.translate failed: {exc}") from exc
     transcript = resp.transcript
     detected_language = resp.language_code

@@ -13,6 +13,7 @@ from app.schemas.reconcile import ReconcileVerdict
 from app.services.sarvam import (
     DocumentAIError,
     LLMParseError,
+    SarvamAPIError,
     extract_statement_total_debits,
     identify_language,
     judge_reconciliation,
@@ -21,9 +22,11 @@ from app.services.sarvam import (
     parse_pdf_to_rows,
     parse_voice_expense,
     transcribe_audio,
+    translate_audio,
     translate_text,
     transliterate_text,
 )
+from app.services.sarvam.document_ai import _clean_amount, _parse_phonepe_date
 
 
 def _mock_chat_response(content: str | None) -> MagicMock:
@@ -471,3 +474,167 @@ def test_document_ai_converts_httpx_transport_error():
     with patch("app.services.sarvam.document_ai.get_sarvam_client", return_value=mock_client):
         with pytest.raises(DocumentAIError, match="get_status failed"):
             parse_pdf_document(b"%PDF-1.4", "stmt.pdf", poll_interval=0.0)
+
+
+def test_clean_amount_handles_currency_prefixes_suffixes_and_commas():
+    assert _clean_amount("Rs. 498") == Decimal("498.00")
+    assert _clean_amount("₹498.00 Dr.") == Decimal("498.00")
+    assert _clean_amount("INR 1,250.50") == Decimal("1250.50")
+    assert _clean_amount("Rs. 498.") == Decimal("498.00")
+    assert _clean_amount(".50") == Decimal("0.50")
+    assert _clean_amount("₹1,25,000.50") == Decimal("125000.50")
+    assert _clean_amount("Rs. 0.00") is None
+    assert _clean_amount("no number here") is None
+    assert _clean_amount("") is None
+
+
+def test_document_ai_handles_explicit_none_nested_fields():
+    payloads = [
+        {"documents": None},
+        {"documents": [{"pages": None}]},
+        {"documents": [{"pages": [{"blocks": None}]}]},
+        {"documents": [{"pages": [{"blocks": [{"text": None}]}]}]},
+    ]
+    for payload in payloads:
+        assert parse_pdf_to_rows(payload) == []
+        assert extract_statement_total_debits(payload) is None
+
+
+def test_sarvam_wrappers_convert_httpx_connect_error_to_sarvam_api_error():
+    err = httpx.ConnectError("network unreachable")
+
+    # saaras.py
+    mock_stt = MagicMock()
+    mock_stt.speech_to_text.transcribe.side_effect = err
+    mock_stt.speech_to_text.translate.side_effect = err
+    with patch("app.services.sarvam.saaras.get_sarvam_client", return_value=mock_stt):
+        with pytest.raises(SarvamAPIError):
+            transcribe_audio(b"audio")
+        with pytest.raises(SarvamAPIError):
+            translate_audio(b"audio")
+
+    # prism.py
+    mock_prism = MagicMock()
+    mock_prism.text.identify_language.side_effect = err
+    mock_prism.text.translate.side_effect = err
+    mock_prism.text.transliterate.side_effect = err
+    with patch("app.services.sarvam.prism.get_sarvam_client", return_value=mock_prism):
+        with pytest.raises(SarvamAPIError):
+            identify_language("hello")
+        with pytest.raises(SarvamAPIError):
+            translate_text("hello")
+        with pytest.raises(SarvamAPIError):
+            transliterate_text("hello")
+
+    # llm_105b.py
+    mock_llm = MagicMock()
+    mock_llm.chat.completions.side_effect = err
+    pdf_row = ParsedPdfRow(
+        amount=Decimal("100.00"),
+        occurred_at=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        description="TEST",
+    )
+    with patch("app.services.sarvam.llm_105b.get_sarvam_client", return_value=mock_llm):
+        with pytest.raises(SarvamAPIError):
+            parse_voice_expense("spent 100")
+        verdict = judge_reconciliation(pdf_row, [{"id": str(uuid4())}])
+        assert verdict.action == "ask_user"
+        assert verdict.confidence == 0.0
+
+
+def test_llm_105b_handles_empty_choices():
+    mock_llm = MagicMock()
+    mock_resp = MagicMock()
+    mock_resp.choices = []
+    mock_llm.chat.completions.return_value = mock_resp
+
+    pdf_row = ParsedPdfRow(
+        amount=Decimal("100.00"),
+        occurred_at=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        description="TEST",
+    )
+    with patch("app.services.sarvam.llm_105b.get_sarvam_client", return_value=mock_llm):
+        with pytest.raises(LLMParseError, match="no choices"):
+            parse_voice_expense("spent 100")
+        verdict = judge_reconciliation(pdf_row, [{"id": str(uuid4())}])
+        assert verdict.action == "ask_user"
+        assert verdict.confidence == 0.0
+
+
+def test_parse_voice_expense_coerces_null_is_split_and_disables_reasoning():
+    mock_client = _mock_chat_response(
+        '{"items": [{"amount": "90.00", "occurred_at": null, "description": "Juice", '
+        '"payment_mode": "upi", "is_split": null}]}'
+    )
+    with patch("app.services.sarvam.llm_105b.get_sarvam_client", return_value=mock_client):
+        result = parse_voice_expense("juice 90")
+    assert result.is_split is False
+    assert mock_client.chat.completions.call_args.kwargs["reasoning_effort"] is None
+
+
+def test_parse_phonepe_date_supports_seconds():
+    assert _parse_phonepe_date("Dec 24, 2026 04:56:12 pm") == datetime(
+        2026, 12, 24, 11, 26, 12, tzinfo=timezone.utc
+    )
+    assert _parse_phonepe_date("24 Dec, 2026 04:56:12 PM") == datetime(
+        2026, 12, 24, 11, 26, 12, tzinfo=timezone.utc
+    )
+
+
+def test_parse_pdf_to_rows_skips_malformed_ocr_rows_without_raising():
+    long_utr = "U" * 120  # exceeds ParsedPdfRow utr_id max_length=100
+    raw_result = {
+        "data": [
+            {"amount": "-50.00", "occurred_at": "bad-date", "description": ""},
+            "not-a-dict",
+        ],
+        "documents": [
+            {
+                "pages": [
+                    {
+                        "blocks": [
+                            {
+                                "text": (
+                                    "<table>"
+                                    "<tr><th>Date</th><th>Transaction Details</th><th>Type</th><th>Amount</th></tr>"
+                                    f"<tr><td>Dec 24, 2026<br/>04:56 pm</td>"
+                                    f"<td>Paid to BadRow<br/>UTR No. {long_utr}</td>"
+                                    f"<td>DEBIT</td><td>₹199</td></tr>"
+                                    "<tr><td>Dec 24, 2026<br/>05:00 pm</td>"
+                                    "<td>Paid to ValidShop<br/>UTR No. 516164163099</td>"
+                                    "<td>DEBIT</td><td>₹299</td></tr>"
+                                    "</table>"
+                                )
+                            }
+                        ]
+                    }
+                ]
+            }
+        ],
+    }
+    rows = parse_pdf_to_rows(raw_result)
+    assert len(rows) == 1
+    assert rows[0].description == "Paid to ValidShop"
+    assert rows[0].amount == Decimal("299.00")
+    assert rows[0].utr_id == "516164163099"
+
+
+def test_get_sarvam_client_fails_fast_on_blank_key_and_caches():
+    from app.services.sarvam import client as sarvam_client
+
+    sarvam_client._build_sarvam_client.cache_clear()
+    blank_settings = MagicMock(sarvam_api_key="   ")
+    with patch.object(sarvam_client, "get_settings", return_value=blank_settings):
+        with pytest.raises(sarvam_client.SarvamServiceError, match="SARVAM_API_KEY"):
+            sarvam_client.get_sarvam_client()
+
+    valid_settings = MagicMock(sarvam_api_key="sk-test-key")
+    with (
+        patch.object(sarvam_client, "get_settings", return_value=valid_settings),
+        patch.object(sarvam_client, "SarvamAI", side_effect=lambda api_subscription_key: MagicMock(key=api_subscription_key)) as mock_cls,
+    ):
+        c1 = sarvam_client.get_sarvam_client()
+        c2 = sarvam_client.get_sarvam_client()
+        assert c1 is c2
+        mock_cls.assert_called_once_with(api_subscription_key="sk-test-key")
+    sarvam_client._build_sarvam_client.cache_clear()
