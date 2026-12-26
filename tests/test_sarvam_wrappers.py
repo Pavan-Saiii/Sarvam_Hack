@@ -483,9 +483,17 @@ def test_clean_amount_handles_currency_prefixes_suffixes_and_commas():
     assert _clean_amount("Rs. 498.") == Decimal("498.00")
     assert _clean_amount(".50") == Decimal("0.50")
     assert _clean_amount("₹1,25,000.50") == Decimal("125000.50")
+    assert _clean_amount("₹12 500.00") == Decimal("12500.00")
+    assert _clean_amount("₹1 25 000.50 Cr.") == Decimal("125000.50")
     assert _clean_amount("Rs. 0.00") is None
     assert _clean_amount("no number here") is None
     assert _clean_amount("") is None
+    # Reject malformed multi-number or trailing-garbage strings
+    assert _clean_amount("₹100.00 ₹200.00") is None
+    assert _clean_amount("Rs. 498 + 20") is None
+    assert _clean_amount("100.00 200.00") is None
+    assert _clean_amount("₹12 34") is None
+    assert _clean_amount("Order 123: ₹498.00") is None
 
 
 def test_document_ai_handles_explicit_none_nested_fields():

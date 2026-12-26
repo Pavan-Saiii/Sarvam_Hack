@@ -288,17 +288,27 @@ def _parse_phonepe_date(text: str) -> datetime | None:
     return None
 
 
-_AMOUNT_TOKEN_RE = re.compile(r"(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+)")
+_FULL_AMOUNT_RE = re.compile(
+    r"^\s*"
+    r"(?:(?:₹|rs\.?|inr)\s*)?"
+    r"(?P<number>"
+    r"(?:\d{1,3}(?:(?:,\s*|\s)\d{3})+|\d{1,2}(?:(?:,\s*|\s)\d{2})*(?:,\s*|\s)\d{3}|\d+)(?:\.\d*)?"
+    r"|\.\d+"
+    r")"
+    r"(?:\s*(?:dr\.?|cr\.?|inr|rs\.?|₹))?"
+    r"\s*$",
+    re.IGNORECASE,
+)
 _CENT = Decimal("0.01")
 
 
 def _clean_amount(text: str) -> Decimal | None:
     if not text:
         return None
-    match = _AMOUNT_TOKEN_RE.search(text)
+    match = _FULL_AMOUNT_RE.fullmatch(text)
     if not match:
         return None
-    cleaned = match.group(0).replace(",", "")
+    cleaned = re.sub(r"[,\s]+", "", match.group("number"))
     try:
         amt = Decimal(cleaned).quantize(_CENT)
         if amt <= 0:

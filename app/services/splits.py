@@ -3,7 +3,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.timezone import to_utc
@@ -95,35 +95,43 @@ def calculate_net_spend(
         Expense.occurred_at < end,
     )
 
-    gross_spend = _quantize(
-        db.scalar(select(func.coalesce(func.sum(Expense.amount), 0)).where(*expense_in_range))
-    )
-
-    upi_total = _quantize(
-        db.scalar(
-            select(func.coalesce(func.sum(Expense.amount), 0)).where(
-                *expense_in_range,
-                Expense.payment_mode == PaymentMode.UPI.value,
-            )
-        )
-    )
-
-    cash_total = _quantize(
-        db.scalar(
-            select(func.coalesce(func.sum(Expense.amount), 0)).where(
-                *expense_in_range,
-                Expense.payment_mode == PaymentMode.CASH.value,
-            )
-        )
-    )
-
-    unknown_total = _quantize(
-        db.scalar(
-            select(func.coalesce(func.sum(Expense.amount), 0)).where(
-                *expense_in_range,
-                Expense.payment_mode == PaymentMode.UNKNOWN.value,
-            )
-        )
+    gross_row = db.execute(
+        select(
+            func.coalesce(func.sum(Expense.amount), 0),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (Expense.payment_mode == PaymentMode.UPI.value, Expense.amount),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (Expense.payment_mode == PaymentMode.CASH.value, Expense.amount),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Expense.payment_mode == PaymentMode.UNKNOWN.value,
+                            Expense.amount,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+        ).where(*expense_in_range)
+    ).one()
+    gross_spend, upi_total, cash_total, unknown_total = (
+        _quantize(value) for value in gross_row
     )
 
     parent_ids_subquery = select(Expense.id).where(*expense_in_range)

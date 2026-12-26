@@ -10,13 +10,13 @@ from app.db.session import Base, engine, get_db
 from app.main import app
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="session")
 def create_test_tables() -> None:
     Base.metadata.create_all(engine)
 
 
 @pytest.fixture
-def db_session() -> Generator[Session, None, None]:
+def db_session(create_test_tables: None) -> Generator[Session, None, None]:
     """Provide a PostgreSQL session wrapped in an outer transaction that always rolls back."""
     connection = engine.connect()
     transaction = connection.begin()

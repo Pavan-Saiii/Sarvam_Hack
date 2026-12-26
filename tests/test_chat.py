@@ -17,6 +17,9 @@ def _utc(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetim
     return datetime.datetime(year, month, day, hour, minute, tzinfo=datetime.timezone.utc)
 
 
+_FIXED_NOW = _utc(2026, 12, 26, 12, 0)
+
+
 def test_chat_post_happy_no_audio(client: TestClient) -> None:
     with patch("app.api.routes.chat._LLM105BClient") as MockClient:
         instance = MockClient.return_value
@@ -286,7 +289,8 @@ def test_nudges_happy(client: TestClient) -> None:
             "transaction_type": "expense",
         },
     )
-    resp = client.get("/chat/nudges")
+    with patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW):
+        resp = client.get("/chat/nudges")
     assert resp.status_code == 200
     data = resp.json()
     assert any(a["type"] == "pending_drafts" for a in data["alerts"])
@@ -306,7 +310,10 @@ def test_summary_happy(client: TestClient) -> None:
             "transaction_type": "expense",
         },
     )
-    with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+    with (
+        patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
         instance = MockClient.return_value
         instance._call.return_value = {
             "review": "Looks good.",
@@ -375,7 +382,8 @@ def test_nudges_limit_crossed_priority_order(client: TestClient) -> None:
             "transaction_type": "expense",
         },
     )
-    resp = client.get("/chat/nudges")
+    with patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW):
+        resp = client.get("/chat/nudges")
     assert resp.status_code == 200
     types = [a["type"] for a in resp.json()["alerts"]]
     assert "spend_limit_crossed" in types
@@ -397,7 +405,8 @@ def test_nudges_approaching_limit_80_percent(client: TestClient) -> None:
             "transaction_type": "expense",
         },
     )
-    resp = client.get("/chat/nudges")
+    with patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW):
+        resp = client.get("/chat/nudges")
     assert resp.status_code == 200
     types = [a["type"] for a in resp.json()["alerts"]]
     assert "approaching_limit" in types
@@ -418,7 +427,10 @@ def test_summary_month_period_and_invalid_period(client: TestClient) -> None:
             "transaction_type": "expense",
         },
     )
-    with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+    with (
+        patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
         MockClient.return_value._call.return_value = {"review": "Solid month."}
         resp = client.get("/chat/summary?period=month")
     assert resp.status_code == 200
