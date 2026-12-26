@@ -42,7 +42,7 @@ def test_chat_post_happy_no_audio(client: TestClient) -> None:
 
 
 def test_chat_post_happy_with_audio(client: TestClient) -> None:
-    with patch("app.api.routes.chat.transcribe_audio", return_value=("transcript", None)):
+    with patch("app.api.routes.chat.transcribe_audio", return_value=("transcript", None)) as mock_transcribe:
         with patch("app.api.routes.chat._LLM105BClient") as MockClient:
             instance = MockClient.return_value
             instance._call.return_value = {
@@ -62,6 +62,7 @@ def test_chat_post_happy_with_audio(client: TestClient) -> None:
                 data={"message": "hi"},
                 files={"audio": ("test.wav", b"audio", "audio/wav")},
             )
+        mock_transcribe.assert_called_once_with(file=("test.wav", b"audio"))
         assert resp.status_code == 200
         data = resp.json()
         assert data["reply"] == "Hi"
@@ -364,8 +365,133 @@ def test_chat_post_action_nonexistent_or_invalid_id(client: TestClient) -> None:
             resp = client.post("/chat/chat", data={"message": "approve"})
         assert resp.status_code == 200
         data = resp.json()
+        assert data["action_taken"] is None
         assert data["status"] is None
         assert data["is_deleted"] is None
+        assert "Could not complete action" in data["reply"]
+
+
+def test_chat_post_rejects_approve_and_delete_on_verified_expense(
+    client: TestClient,
+) -> None:
+    verified_resp = client.post(
+        "/expenses",
+        json={
+            "amount": "250.00",
+            "occurred_at": _utc(2026, 12, 20, 10, 0).isoformat(),
+            "description": "Already verified",
+            "category": "Food",
+            "source": "pdf_phonepe",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "expense",
+        },
+    )
+    assert verified_resp.status_code == 201
+    verified_id = verified_resp.json()["id"]
+
+    for action in ("approve_expense", "delete_expense"):
+        with patch("app.api.routes.chat._LLM105BClient") as MockClient:
+            MockClient.return_value._call.return_value = {
+                "reply": "Attempted action",
+                "action": action,
+                "expense_id": verified_id,
+            }
+            resp = client.post("/chat/chat", data={"message": action})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["action_taken"] is None
+        assert data["status"] is None
+        assert data["is_deleted"] is None
+        assert "only draft expenses" in data["reply"]
+
+    listed = client.get("/expenses").json()
+    matched = [item for item in listed if item["id"] == verified_id]
+    assert len(matched) == 1
+    assert matched[0]["status"] == "verified"
+    assert matched[0]["is_deleted"] is False
+
+
+def test_summary_uses_configured_budget_period_for_variance_and_json_prompt(
+    client: TestClient, db_session: Session
+) -> None:
+    db_session.add(
+        BudgetSettings(
+            period=BudgetPeriod.WEEK.value,
+            spend_limit=Decimal("1000.00"),
+        )
+    )
+    db_session.commit()
+
+    # Inside month (Dec 2026) but outside rolling 7-day window from Dec 26
+    client.post(
+        "/expenses",
+        json={
+            "amount": "400.00",
+            "occurred_at": _utc(2026, 12, 5, 10, 0).isoformat(),
+            "description": "Early month bill",
+            "category": "Utilities",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "expense",
+        },
+    )
+    # Inside both week and month
+    client.post(
+        "/expenses",
+        json={
+            "amount": "250.00",
+            "occurred_at": _utc(2026, 12, 24, 10, 0).isoformat(),
+            "description": "Recent dinner",
+            "category": "Food",
+            "source": "manual",
+            "payment_mode": "upi",
+            "status": "verified",
+            "transaction_type": "expense",
+        },
+    )
+
+    with (
+        patch("app.api.routes.chat.now_utc", return_value=_FIXED_NOW),
+        patch("app.api.routes.chat._LLM105BClient") as MockClient,
+    ):
+        instance = MockClient.return_value
+        instance._call.return_value = {"review": "Good control."}
+        resp = client.get("/chat/summary?period=month")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    # Variance is against configured week limit (1000 - 250 = 750), not month (1000 - 650 = 350)
+    assert Decimal(data["budget_variance"]) == Decimal("750.00")
+    sent_messages = instance._call.call_args.args[0]
+    assert '"review"' in sent_messages[0]["content"]
+    assert "₹750.00" in sent_messages[1]["content"]
+
+
+def test_budget_singleton_deterministic_ordering(
+    client: TestClient, db_session: Session
+) -> None:
+    older = BudgetSettings(
+        period=BudgetPeriod.MONTH.value,
+        spend_limit=Decimal("2000.00"),
+        created_at=_utc(2026, 12, 1, 0, 0),
+        updated_at=_utc(2026, 12, 1, 0, 0),
+    )
+    newer = BudgetSettings(
+        period=BudgetPeriod.WEEK.value,
+        spend_limit=Decimal("9000.00"),
+        created_at=_utc(2026, 12, 2, 0, 0),
+        updated_at=_utc(2026, 12, 2, 0, 0),
+    )
+    db_session.add_all([newer, older])
+    db_session.commit()
+
+    resp = client.patch("/chat/settings/budget", json={})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["period"] == "month"
+    assert Decimal(data["spend_limit"]) == Decimal("2000.00")
 
 
 def test_nudges_limit_crossed_priority_order(client: TestClient) -> None:

@@ -13,6 +13,7 @@ from app.services.sarvam.document_ai import (
     parse_document,
     parse_pdf_document,
     parse_pdf_to_rows,
+    parse_pdf_to_rows_with_stats,
     wait_for_job_results,
 )
 from app.services.sarvam.llm_105b import (
@@ -43,6 +44,7 @@ __all__ = [
     "get_job_results",
     "wait_for_job_results",
     "parse_pdf_to_rows",
+    "parse_pdf_to_rows_with_stats",
     "transcribe_audio",
     "translate_audio",
     "identify_language",

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_ai_judge
 from app.core.config import get_settings
-from app.core.timezone import IST, now_utc, to_ist, to_utc
+from app.core.timezone import IST, ist_day_bounds, now_utc, to_ist, to_utc
 from app.db.models import BudgetSettings, Expense, ExpenseStatus, PaymentMode, TransactionType
 from app.db.session import get_db
 from app.schemas.chat import (
@@ -32,8 +32,22 @@ from app.services.sarvam.llm_105b import LLMParseError, _LLM105BClient
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
+_BUDGET_SINGLETON_SELECT = (
+    select(BudgetSettings)
+    .order_by(BudgetSettings.created_at.asc(), BudgetSettings.id.asc())
+    .limit(1)
+)
+_BUDGET_LOCK_KEY = 724_001
+
+
 def _get_or_create_budget(db: Session) -> BudgetSettings:
-    settings = db.scalars(select(BudgetSettings)).first()
+    settings = db.scalars(_BUDGET_SINGLETON_SELECT).first()
+    if settings is not None:
+        return settings
+
+    # Serialize first-time singleton creation across concurrent requests.
+    db.execute(select(func.pg_advisory_xact_lock(_BUDGET_LOCK_KEY)))
+    settings = db.scalars(_BUDGET_SINGLETON_SELECT).first()
     if settings is None:
         settings = BudgetSettings(
             period=BudgetPeriod.WEEK.value,
@@ -76,8 +90,6 @@ def _compute_context_snapshot(db: Session, period: BudgetPeriod) -> BudgetSnapsh
     )
     current_period_spend = db.scalar(spend_stmt) or Decimal("0.00")
 
-    today_start_utc, today_end_utc = to_ist(now_utc()).date(), None  # placeholder; fixed below
-    from app.core.timezone import ist_day_bounds
     today_start_utc, today_end_utc = ist_day_bounds(to_ist(now_utc()).date())
 
     today_stmt = (
@@ -144,19 +156,22 @@ def _build_chat_messages(
     return messages
 
 
-def _validate_chat_output(raw: Any) -> ChatResponse:
+def _validate_chat_output(raw: Any) -> tuple[ChatResponse, str | None, str | None]:
     if not isinstance(raw, dict):
         raise LLMParseError("LLM returned non-dict output.")
     reply = str(raw.get("reply", "")).strip()
     if not reply:
         raise LLMParseError("LLM returned empty reply.")
     action = raw.get("action")
-    action_taken = None
+    requested_action: str | None = None
+    requested_expense_id: str | None = None
     if action:
-        if action == "approve_expense" and "expense_id" in raw:
-            action_taken = f"approved expense {raw['expense_id']}"
-        elif action == "delete_expense" and "expense_id" in raw:
-            action_taken = f"deleted expense {raw['expense_id']}"
+        expense_id_val = raw.get("expense_id")
+        if action in ("approve_expense", "delete_expense") and expense_id_val is not None:
+            requested_action = action
+            requested_expense_id = str(expense_id_val).strip()
+            if not requested_expense_id:
+                raise LLMParseError(f"Empty expense_id for action: {action}")
         else:
             raise LLMParseError(f"Unknown or incomplete action: {action}")
     snapshot_data = raw.get("budget_snapshot")
@@ -166,12 +181,13 @@ def _validate_chat_output(raw: Any) -> ChatResponse:
             budget_snapshot = BudgetSnapshot(**snapshot_data)
         except Exception:
             pass
-    return ChatResponse(
+    response = ChatResponse(
         reply=reply,
         transcript=raw.get("transcript"),
-        action_taken=action_taken,
+        action_taken=None,
         budget_snapshot=budget_snapshot,
     )
+    return response, requested_action, requested_expense_id
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -191,9 +207,10 @@ async def chat(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Uploaded audio file is empty.",
             )
+        filename = audio.filename or "audio.wav"
         try:
             result = await asyncio.to_thread(
-                transcribe_audio, audio_bytes, audio.filename or "audio.wav"
+                transcribe_audio, file=(filename, audio_bytes)
             )
         except SarvamAPIError as exc:
             raise HTTPException(
@@ -203,7 +220,7 @@ async def chat(
         transcript = result[0]
 
     settings = _get_or_create_budget(db)
-    snapshot = _compute_context_snapshot(db, settings.period)
+    snapshot = _compute_context_snapshot(db, BudgetPeriod(settings.period))
 
     messages = _build_chat_messages(user_message, transcript, snapshot)
 
@@ -224,43 +241,48 @@ async def chat(
         ) from exc
 
     try:
-        response = _validate_chat_output(raw)
+        response, requested_action, requested_expense_id = _validate_chat_output(raw)
     except LLMParseError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"LLM output validation failed: {exc}",
         ) from exc
 
-    expense = None
-    if response.action_taken:
-        parts = response.action_taken.rsplit(" ", 1)
-        action_type = parts[0] if parts else None
-        expense_id_str = parts[1] if len(parts) > 1 else None
-        if action_type == "approved expense" and expense_id_str:
-            try:
-                expense_id = UUID(expense_id_str)
-            except ValueError:
-                pass
+    mutated_expense: Expense | None = None
+    if requested_action and requested_expense_id:
+        verb = "approved" if requested_action == "approve_expense" else "deleted"
+        try:
+            expense_id = UUID(requested_expense_id)
+        except ValueError:
+            response.reply = (
+                f"{response.reply}\n\n"
+                f"Could not complete action: invalid expense ID '{requested_expense_id}'."
+            )
+        else:
+            target = db.get(Expense, expense_id)
+            if target is None or target.is_deleted:
+                response.reply = (
+                    f"{response.reply}\n\n"
+                    f"Could not complete action: expense {expense_id} was not found."
+                )
+            elif target.status != ExpenseStatus.DRAFT.value:
+                response.reply = (
+                    f"{response.reply}\n\n"
+                    f"Could not complete action: only draft expenses can be {verb} "
+                    f"(current status: {target.status})."
+                )
             else:
-                expense = db.get(Expense, expense_id)
-                if expense and not expense.is_deleted:
-                    expense.status = ExpenseStatus.VERIFIED.value
-                    db.commit()
-                    db.refresh(expense)
-        elif action_type == "deleted expense" and expense_id_str:
-            try:
-                expense_id = UUID(expense_id_str)
-            except ValueError:
-                pass
-            else:
-                expense = db.get(Expense, expense_id)
-                if expense and not expense.is_deleted:
-                    expense.is_deleted = True
-                    db.commit()
-                    db.refresh(expense)
+                if requested_action == "approve_expense":
+                    target.status = ExpenseStatus.VERIFIED.value
+                else:
+                    target.is_deleted = True
+                db.commit()
+                db.refresh(target)
+                mutated_expense = target
+                response.action_taken = f"{verb} expense {target.id}"
 
-    response.status = expense.status if expense else None
-    response.is_deleted = expense.is_deleted if expense else None
+    response.status = mutated_expense.status if mutated_expense else None
+    response.is_deleted = mutated_expense.is_deleted if mutated_expense else None
     return response
 
 
@@ -418,7 +440,24 @@ async def get_summary(
         )
     )
     current_spend = db.scalar(spend_stmt) or Decimal("0.00")
-    budget_variance = (settings.spend_limit or Decimal("0.00")) - current_spend
+
+    budget_period = BudgetPeriod(settings.period)
+    if period == budget_period:
+        budget_spend = current_spend
+    else:
+        budget_start_utc, budget_end_utc = _compute_period_bounds(budget_period)
+        budget_spend_stmt = (
+            select(func.coalesce(func.sum(Expense.amount), Decimal("0")))
+            .where(
+                Expense.is_deleted.is_(False),
+                Expense.transaction_type == TransactionType.EXPENSE.value,
+                Expense.occurred_at >= budget_start_utc,
+                Expense.occurred_at < budget_end_utc,
+            )
+        )
+        budget_spend = db.scalar(budget_spend_stmt) or Decimal("0.00")
+
+    budget_variance = (settings.spend_limit or Decimal("0.00")) - budget_spend
 
     draft_stmt = (
         select(func.count(Expense.id))
@@ -429,22 +468,33 @@ async def get_summary(
     )
     pending_drafts = db.scalar(draft_stmt) or 0
 
+    variance_line = (
+        f"Budget variance: ₹{budget_variance}"
+        if period == budget_period
+        else (
+            f"Budget variance (measured over configured {budget_period.value} limit "
+            f"₹{settings.spend_limit}, spend ₹{budget_spend}): ₹{budget_variance}"
+        )
+    )
+
     messages = [
         {
             "role": "system",
             "content": (
                 "You are a finance review assistant. Given the following spend summary, "
-                "return a concise review with three sections: what went right, what went wrong, and 1 actionable tip. "
-                "Keep it under 100 words."
+                'return ONLY a JSON object with a single key "review" whose value is a string '
+                "containing three concise sections: what went right, what went wrong, and 1 actionable tip. "
+                "Keep the review under 100 words."
             ),
         },
         {
             "role": "user",
             "content": (
                 f"Period: {period.value}\n"
+                f"Period spend: ₹{current_spend}\n"
                 f"Category totals: {[(c.category, str(c.total)) for c in category_totals]}\n"
                 f"Top expenses: {[(t.description, str(t.amount)) for t in top_expenses]}\n"
-                f"Budget variance: ₹{budget_variance}\n"
+                f"{variance_line}\n"
                 f"Pending drafts: {pending_drafts}"
             ),
         },

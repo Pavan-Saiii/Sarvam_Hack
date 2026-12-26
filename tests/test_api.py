@@ -363,6 +363,32 @@ def test_pdf_import_reconciliation_noise_checksum_and_reupload(
     assert sm["checksum_passed"] is False
     assert Decimal(sm["discrepancy"]) == Decimal("-10.00")
 
+    # Malformed OCR rows propagate without inflating total_rows and fail checksum when statement total is missing
+    malformed_batch = ParsedPdfBatch(
+        rows=[
+            ParsedPdfRow(
+                amount=Decimal("55.00"),
+                occurred_at=_utc(2026, 12, 23, 10, 0),
+                description="GOOD ROW",
+                utr_id="UTR_MALFORMED_CHECK_55",
+            )
+        ],
+        statement_total_debits=None,
+        skipped_malformed_rows=2,
+    )
+    app.dependency_overrides[get_pdf_parser] = lambda: (
+        lambda data, filename: malformed_batch
+    )
+    malformed = client.post(
+        "/imports/pdf",
+        files={"file": ("malformed.pdf", b"%PDF-fake", "application/pdf")},
+    )
+    assert malformed.status_code == 200
+    smal = malformed.json()
+    assert smal["total_rows"] == 1
+    assert smal["skipped_malformed_rows"] == 2
+    assert smal["checksum_passed"] is False
+
 
 def test_review_queue_and_resolve_merge(
     client: TestClient, db_session: Session

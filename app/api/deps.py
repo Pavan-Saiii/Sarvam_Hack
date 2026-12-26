@@ -9,7 +9,7 @@ from app.services.sarvam import (
     extract_statement_total_debits,
     judge_reconciliation,
     parse_pdf_document,
-    parse_pdf_to_rows,
+    parse_pdf_to_rows_with_stats,
     parse_voice_expenses,
     transcribe_audio,
 )
@@ -21,11 +21,12 @@ VoiceParser = Callable[[bytes, str], list[ParsedVoiceExpense]]
 def get_pdf_parser() -> PdfParser:
     def _parser(file: bytes, filename: str) -> ParsedPdfBatch:
         raw_result = parse_pdf_document(file=file, filename=filename)
-        rows = parse_pdf_to_rows(raw_result)
+        rows, skipped_malformed_rows = parse_pdf_to_rows_with_stats(raw_result)
         statement_total_debits = extract_statement_total_debits(raw_result)
         return ParsedPdfBatch(
             rows=rows,
             statement_total_debits=statement_total_debits,
+            skipped_malformed_rows=skipped_malformed_rows,
         )
 
     return _parser

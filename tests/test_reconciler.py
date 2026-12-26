@@ -393,3 +393,62 @@ def test_credit_pdf_row_does_not_match_same_amount_debit_draft(
     db_session.refresh(debit_draft)
     assert debit_draft.status == ExpenseStatus.DRAFT.value
     assert debit_draft.utr_id is None
+
+
+def test_credit_pdf_row_matches_compatible_credit_side_draft(
+    db_session: Session,
+) -> None:
+    debit_draft = Expense(
+        amount=Decimal("300.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 0),
+        description="unrelated debit",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
+    reimb_draft = Expense(
+        amount=Decimal("300.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 5),
+        description="Rahul lunch payback",
+        category="Food",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.REIMBURSEMENT.value,
+    )
+    cash_refund_draft = Expense(
+        amount=Decimal("300.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 5),
+        description="Cash refund",
+        source="voice",
+        payment_mode=PaymentMode.CASH.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.REFUND.value,
+    )
+    db_session.add_all([debit_draft, reimb_draft, cash_refund_draft])
+    db_session.flush()
+
+    credit_pdf_row = ParsedPdfRow(
+        amount=Decimal("300.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 10),
+        description="Received from Rahul",
+        utr_id="UTR_CREDIT_REIMB_300",
+        payment_mode=PaymentMode.UPI,
+        transaction_type=TransactionType.INCOME,
+    )
+
+    result = reconcile_pdf_row(db_session, credit_pdf_row)
+
+    assert result.outcome == "merged"
+    assert result.expense is not None
+    assert result.expense.id == reimb_draft.id
+    assert result.expense.status == ExpenseStatus.VERIFIED.value
+    assert result.expense.utr_id == "UTR_CREDIT_REIMB_300"
+    assert result.expense.transaction_type == TransactionType.REIMBURSEMENT.value
+    assert result.expense.description == "Rahul lunch payback"
+
+    db_session.refresh(debit_draft)
+    db_session.refresh(cash_refund_draft)
+    assert debit_draft.status == ExpenseStatus.DRAFT.value
+    assert cash_refund_draft.status == ExpenseStatus.DRAFT.value

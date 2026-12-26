@@ -626,6 +626,21 @@ def test_parse_pdf_to_rows_skips_malformed_ocr_rows_without_raising():
     assert rows[0].amount == Decimal("299.00")
     assert rows[0].utr_id == "516164163099"
 
+    from app.services.pdf_ingestion import compute_debit_checksum
+    from app.services.sarvam import parse_pdf_to_rows_with_stats
+
+    rows_with_stats, skipped_malformed = parse_pdf_to_rows_with_stats(raw_result)
+    assert len(rows_with_stats) == 1
+    assert skipped_malformed == 3
+    parsed_total, checksum_passed, discrepancy = compute_debit_checksum(
+        rows_with_stats,
+        statement_total_debits=None,
+        skipped_malformed_rows=skipped_malformed,
+    )
+    assert parsed_total == Decimal("299.00")
+    assert checksum_passed is False
+    assert discrepancy == Decimal("0.00")
+
 
 def test_get_sarvam_client_fails_fast_on_blank_key_and_caches():
     from app.services.sarvam import client as sarvam_client

@@ -26,6 +26,7 @@ class ParsedPdfBatch(BaseModel):
 
     rows: list[ParsedPdfRow] = Field(default_factory=list)
     statement_total_debits: Decimal | None = None
+    skipped_malformed_rows: int = Field(default=0, ge=0)
 
 
 class PdfIngestionSummary(BaseModel):
@@ -37,6 +38,7 @@ class PdfIngestionSummary(BaseModel):
     skipped: int
     needs_review: int
     ignored: int
+    skipped_malformed_rows: int = 0
     parsed_debit_total: Decimal
     statement_total_debits: Decimal | None = None
     checksum_passed: bool
@@ -60,6 +62,8 @@ def is_noise_row(row: ParsedPdfRow) -> bool:
 def compute_debit_checksum(
     rows: Iterable[ParsedPdfRow],
     statement_total_debits: Decimal | None = None,
+    *,
+    skipped_malformed_rows: int = 0,
 ) -> tuple[Decimal, bool, Decimal]:
     """Sum all parsed debit rows and compare against optional statement total.
 
@@ -78,7 +82,7 @@ def compute_debit_checksum(
     parsed_debit_total = _quantize(parsed_debit_total)
 
     if statement_total_debits is None:
-        return parsed_debit_total, True, ZERO
+        return parsed_debit_total, skipped_malformed_rows == 0, ZERO
 
     expected_total = _quantize(statement_total_debits)
     discrepancy = _quantize(parsed_debit_total - expected_total)
@@ -91,6 +95,7 @@ def ingest_pdf_rows(
     rows: list[ParsedPdfRow],
     *,
     statement_total_debits: Decimal | None = None,
+    skipped_malformed_rows: int = 0,
     ai_judge: AiJudge | None = None,
 ) -> PdfIngestionSummary:
     """Filter noise rows, check statement debit math, and reconcile a PDF batch.
@@ -99,7 +104,9 @@ def ingest_pdf_rows(
     callers control transaction boundaries.
     """
     parsed_debit_total, checksum_passed, discrepancy = compute_debit_checksum(
-        rows, statement_total_debits
+        rows,
+        statement_total_debits,
+        skipped_malformed_rows=skipped_malformed_rows,
     )
     expected_total = (
         _quantize(statement_total_debits)
@@ -138,6 +145,7 @@ def ingest_pdf_rows(
         skipped=skipped,
         needs_review=needs_review,
         ignored=ignored,
+        skipped_malformed_rows=skipped_malformed_rows,
         parsed_debit_total=parsed_debit_total,
         statement_total_debits=expected_total,
         checksum_passed=checksum_passed,

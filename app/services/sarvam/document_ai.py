@@ -397,30 +397,38 @@ def extract_statement_total_debits(raw_result: dict | List[dict]) -> Decimal | N
     return None
 
 
-def parse_pdf_to_rows(raw_result: dict | List[dict]) -> List[ParsedPdfRow]:
+def parse_pdf_to_rows_with_stats(
+    raw_result: dict | List[dict],
+) -> tuple[List[ParsedPdfRow], int]:
+    """Parse Document AI results into rows and count skipped malformed rows."""
     rows: List[ParsedPdfRow] = []
+    skipped_malformed_rows = 0
     if isinstance(raw_result, list):
         for item in raw_result:
             if not isinstance(item, dict):
                 logger.warning("Skipping non-dict PDF row item: %r", item)
+                skipped_malformed_rows += 1
                 continue
             try:
                 rows.append(ParsedPdfRow(**item))
             except ValidationError as exc:
                 logger.warning("Skipping malformed PDF row: %s", exc)
-        return rows
+                skipped_malformed_rows += 1
+        return rows, skipped_malformed_rows
     if not isinstance(raw_result, dict):
-        return rows
+        return rows, skipped_malformed_rows
     # Backwards compatibility: raw_result.get("data")
     if "data" in raw_result:
         for item in raw_result.get("data") or []:
             if not isinstance(item, dict):
                 logger.warning("Skipping non-dict PDF row item: %r", item)
+                skipped_malformed_rows += 1
                 continue
             try:
                 rows.append(ParsedPdfRow(**item))
             except ValidationError as exc:
                 logger.warning("Skipping malformed PDF row: %s", exc)
+                skipped_malformed_rows += 1
     # New path: documents -> pages -> blocks with HTML <table
     if "documents" in raw_result:
         for document in raw_result.get("documents") or []:
@@ -481,4 +489,10 @@ def parse_pdf_to_rows(raw_result: dict | List[dict]) -> List[ParsedPdfRow]:
                                 raw_text,
                                 exc,
                             )
+                            skipped_malformed_rows += 1
+    return rows, skipped_malformed_rows
+
+
+def parse_pdf_to_rows(raw_result: dict | List[dict]) -> List[ParsedPdfRow]:
+    rows, _ = parse_pdf_to_rows_with_stats(raw_result)
     return rows

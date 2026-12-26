@@ -15,6 +15,13 @@ from app.schemas.reconcile import ReconcileVerdict
 MATCH_WINDOW = timedelta(hours=24)
 AUTO_RESOLVE_CONFIDENCE = 0.90
 MAX_AI_CANDIDATES = 3
+CREDIT_TYPES = frozenset(
+    {
+        TransactionType.INCOME.value,
+        TransactionType.REIMBURSEMENT.value,
+        TransactionType.REFUND.value,
+    }
+)
 
 AiJudge = Callable[[ParsedPdfRow, list[Expense]], ReconcileVerdict]
 ReconcileOutcome = Literal[
@@ -67,13 +74,18 @@ def find_candidate_drafts(
     occurred_at: datetime,
     transaction_type: str | TransactionType = TransactionType.EXPENSE,
 ) -> list[Expense]:
-    """Find active UPI/unknown draft rows matching exact amount and type within ±24h."""
+    """Find active UPI/unknown draft rows matching exact amount and compatible type within ±24h."""
     window_start = occurred_at - MATCH_WINDOW
     window_end = occurred_at + MATCH_WINDOW
     tx_type = (
         transaction_type.value
         if isinstance(transaction_type, TransactionType)
         else transaction_type
+    )
+    allowed_types = (
+        tuple(CREDIT_TYPES)
+        if tx_type == TransactionType.INCOME.value
+        else (tx_type,)
     )
 
     stmt = select(Expense).where(
@@ -83,7 +95,7 @@ def find_candidate_drafts(
         Expense.payment_mode.in_(
             [PaymentMode.UPI.value, PaymentMode.UNKNOWN.value]
         ),
-        Expense.transaction_type == tx_type,
+        Expense.transaction_type.in_(allowed_types),
         Expense.amount == amount,
         Expense.occurred_at >= window_start,
         Expense.occurred_at <= window_end,

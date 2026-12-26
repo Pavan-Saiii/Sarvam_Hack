@@ -55,6 +55,7 @@ async def import_pdf(
             db,
             batch.rows,
             statement_total_debits=batch.statement_total_debits,
+            skipped_malformed_rows=batch.skipped_malformed_rows,
             ai_judge=ai_judge,
         )
         db.commit()
