@@ -19,12 +19,22 @@ class NetSpendSummary(BaseModel):
     net_spend: Decimal
     upi_total: Decimal
     cash_total: Decimal
+    unknown_total: Decimal
 
 
 def _quantize(value: Decimal | None) -> Decimal:
     if value is None:
         return ZERO
     return Decimal(value).quantize(CENT)
+
+
+_ALLOWED_PAYBACK_TYPES = frozenset(
+    {
+        TransactionType.INCOME.value,
+        TransactionType.REIMBURSEMENT.value,
+        TransactionType.REFUND.value,
+    }
+)
 
 
 def link_reimbursement(
@@ -47,6 +57,12 @@ def link_reimbursement(
     reimbursement = db.get(Expense, reimbursement_id)
     if reimbursement is None or reimbursement.is_deleted:
         raise ValueError(f"Active reimbursement transaction {reimbursement_id} not found")
+    if reimbursement.is_split:
+        raise ValueError("A split expense cannot be linked as a reimbursement")
+    if reimbursement.transaction_type not in _ALLOWED_PAYBACK_TYPES:
+        raise ValueError(
+            "Only income, reimbursement, or refund transactions can be linked as paybacks"
+        )
 
     reimbursement.transaction_type = TransactionType.REIMBURSEMENT.value
     reimbursement.parent_transaction_id = parent.id
@@ -101,6 +117,15 @@ def calculate_net_spend(
         )
     )
 
+    unknown_total = _quantize(
+        db.scalar(
+            select(func.coalesce(func.sum(Expense.amount), 0)).where(
+                *expense_in_range,
+                Expense.payment_mode == PaymentMode.UNKNOWN.value,
+            )
+        )
+    )
+
     parent_ids_subquery = select(Expense.id).where(*expense_in_range)
     reimbursement_types = [
         TransactionType.REIMBURSEMENT.value,
@@ -138,4 +163,5 @@ def calculate_net_spend(
         net_spend=net_spend,
         upi_total=upi_total,
         cash_total=cash_total,
+        unknown_total=unknown_total,
     )

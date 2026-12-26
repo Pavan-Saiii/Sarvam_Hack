@@ -29,6 +29,7 @@ class AnalyticsSummaryResponse(BaseModel):
     net_spend: Decimal
     upi_total: Decimal
     cash_total: Decimal
+    unknown_total: Decimal
     category_breakdown: list[CategorySpend]
     verified_through: datetime | None
 
@@ -81,6 +82,7 @@ def get_analytics_summary(
         net_spend=net.net_spend.quantize(_CENT),
         upi_total=net.upi_total.quantize(_CENT),
         cash_total=net.cash_total.quantize(_CENT),
+        unknown_total=net.unknown_total.quantize(_CENT),
         category_breakdown=category_breakdown,
         verified_through=verified_through,
     )

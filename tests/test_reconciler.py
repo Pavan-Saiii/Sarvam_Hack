@@ -259,3 +259,41 @@ def test_draft_outside_24h_window_is_not_matched(db_session: Session) -> None:
     assert result.expense.id != old_draft.id
     db_session.refresh(old_draft)
     assert old_draft.status == ExpenseStatus.DRAFT.value
+
+
+def test_credit_pdf_row_does_not_match_same_amount_debit_draft(
+    db_session: Session,
+) -> None:
+    debit_draft = Expense(
+        amount=Decimal("500.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 0),
+        description="dinner split paid",
+        category="Food",
+        source="voice",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.DRAFT.value,
+        transaction_type=TransactionType.EXPENSE.value,
+    )
+    db_session.add(debit_draft)
+    db_session.flush()
+
+    credit_pdf_row = ParsedPdfRow(
+        amount=Decimal("500.00"),
+        occurred_at=_utc(2026, 12, 20, 10, 15),
+        description="Received from Friend A",
+        utr_id="UTR_CREDIT_500",
+        payment_mode=PaymentMode.UPI,
+        transaction_type=TransactionType.INCOME,
+    )
+
+    result = reconcile_pdf_row(db_session, credit_pdf_row)
+
+    assert result.outcome == "inserted"
+    assert result.expense is not None
+    assert result.expense.id != debit_draft.id
+    assert result.expense.transaction_type == TransactionType.INCOME.value
+    assert result.expense.status == ExpenseStatus.VERIFIED.value
+
+    db_session.refresh(debit_draft)
+    assert debit_draft.status == ExpenseStatus.DRAFT.value
+    assert debit_draft.utr_id is None

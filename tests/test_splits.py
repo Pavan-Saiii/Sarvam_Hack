@@ -203,3 +203,50 @@ def test_link_reimbursement_requires_split_parent(db_session: Session) -> None:
 
     with pytest.raises(ValueError, match="is_split=True"):
         link_reimbursement(db_session, non_split.id, payback.id)
+
+
+def test_link_reimbursement_rejects_expense_split_and_self_rows(
+    db_session: Session,
+) -> None:
+    ts = datetime(2026, 12, 15, 12, 0, tzinfo=IST).astimezone(timezone.utc)
+    parent = Expense(
+        amount=Decimal("600.00"),
+        occurred_at=ts,
+        description="Group lunch",
+        source="pdf_phonepe",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.VERIFIED.value,
+        transaction_type=TransactionType.EXPENSE.value,
+        is_split=True,
+    )
+    other_expense = Expense(
+        amount=Decimal("200.00"),
+        occurred_at=ts,
+        description="Another expense",
+        source="pdf_phonepe",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.VERIFIED.value,
+        transaction_type=TransactionType.EXPENSE.value,
+        is_split=False,
+    )
+    split_income = Expense(
+        amount=Decimal("200.00"),
+        occurred_at=ts,
+        description="Marked split erroneously",
+        source="manual",
+        payment_mode=PaymentMode.UPI.value,
+        status=ExpenseStatus.VERIFIED.value,
+        transaction_type=TransactionType.INCOME.value,
+        is_split=True,
+    )
+    db_session.add_all([parent, other_expense, split_income])
+    db_session.flush()
+
+    with pytest.raises(ValueError, match="itself"):
+        link_reimbursement(db_session, parent.id, parent.id)
+
+    with pytest.raises(ValueError, match="paybacks"):
+        link_reimbursement(db_session, parent.id, other_expense.id)
+
+    with pytest.raises(ValueError, match="split expense"):
+        link_reimbursement(db_session, parent.id, split_income.id)

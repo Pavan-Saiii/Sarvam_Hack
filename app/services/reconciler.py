@@ -8,7 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Expense, ExpenseStatus, PaymentMode
+from app.db.models import Expense, ExpenseStatus, PaymentMode, TransactionType
 from app.schemas.ingestion import ParsedPdfRow
 from app.schemas.reconcile import ReconcileVerdict
 
@@ -65,10 +65,16 @@ def find_candidate_drafts(
     db: Session,
     amount: Decimal,
     occurred_at: datetime,
+    transaction_type: str | TransactionType = TransactionType.EXPENSE,
 ) -> list[Expense]:
-    """Find active UPI/unknown draft rows matching exact amount within ±24h."""
+    """Find active UPI/unknown draft rows matching exact amount and type within ±24h."""
     window_start = occurred_at - MATCH_WINDOW
     window_end = occurred_at + MATCH_WINDOW
+    tx_type = (
+        transaction_type.value
+        if isinstance(transaction_type, TransactionType)
+        else transaction_type
+    )
 
     stmt = select(Expense).where(
         Expense.utr_id.is_(None),
@@ -77,6 +83,7 @@ def find_candidate_drafts(
         Expense.payment_mode.in_(
             [PaymentMode.UPI.value, PaymentMode.UNKNOWN.value]
         ),
+        Expense.transaction_type == tx_type,
         Expense.amount == amount,
         Expense.occurred_at >= window_start,
         Expense.occurred_at <= window_end,
@@ -90,7 +97,12 @@ def find_candidate_drafts(
 
 def _find_layer1_candidates(db: Session, row: ParsedPdfRow) -> list[Expense]:
     """Find active UPI/unknown draft rows matching a parsed PDF row."""
-    return find_candidate_drafts(db, row.amount, row.occurred_at)
+    return find_candidate_drafts(
+        db,
+        row.amount,
+        row.occurred_at,
+        row.transaction_type,
+    )
 
 
 def reconcile_pdf_row(
@@ -154,11 +166,6 @@ def reconcile_pdf_row(
 
     # Step 4: Layer 2 / Layer 3 resolution
     target_id = verdict.matched_expense_id
-    if isinstance(target_id, str):
-        try:
-            target_id = UUID(target_id)
-        except ValueError:
-            target_id = None
     if (
         verdict.action == "merge"
         and verdict.confidence >= AUTO_RESOLVE_CONFIDENCE
