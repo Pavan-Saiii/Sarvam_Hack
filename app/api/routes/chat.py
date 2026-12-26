@@ -9,10 +9,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_ai_judge
-from app.core.config import get_settings
+#from app.api.deps import get_ai_judge
+#from app.core.config import get_settings
 from app.core.timezone import IST, ist_day_bounds, now_utc, to_ist, to_utc
-from app.db.models import BudgetSettings, Expense, ExpenseStatus, PaymentMode, TransactionType
+from app.db.models import BudgetSettings, Expense, ExpenseStatus, TransactionType #removed PaymentMode
 from app.db.session import get_db
 from app.schemas.chat import (
     BudgetPeriod,
@@ -502,11 +502,8 @@ async def chat(
 
 @router.get("/nudges", response_model=ChatNudgesResponse)
 def get_nudges(db: Session = Depends(get_db)) -> ChatNudgesResponse:
-    try:
-        settings = _get_or_create_budget(db)
-    except SarvamAPIError as exc:
-        raise HTTPException(status_code=502, detail=f"Budget settings unavailable: {exc}") from exc
-    start_utc, end_utc = _compute_period_bounds(settings.period)
+    settings = _get_or_create_budget(db)
+    start_utc, end_utc = _compute_period_bounds(BudgetPeriod(settings.period))
 
     spend_stmt = (
         select(func.coalesce(func.sum(Expense.amount), Decimal("0")))
@@ -519,7 +516,6 @@ def get_nudges(db: Session = Depends(get_db)) -> ChatNudgesResponse:
     )
     current_spend = db.scalar(spend_stmt) or Decimal("0.00")
 
-    from app.core.timezone import ist_day_bounds
     today_start_utc, today_end_utc = ist_day_bounds(to_ist(now_utc()).date())
 
     today_stmt = (
@@ -591,7 +587,6 @@ def get_nudges(db: Session = Depends(get_db)) -> ChatNudgesResponse:
 
     alerts.sort(key=lambda a: a.priority)
     return ChatNudgesResponse(alerts=alerts)
-
 
 @router.get("/summary", response_model=ChatSummaryResponse)
 async def get_summary(
@@ -732,7 +727,10 @@ async def get_summary(
 
     try:
         if not isinstance(raw, dict) or "review" not in raw:
-            raise LLMParseError("LLM review output missing 'review' field.")
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="LLM output invalid: LLM review output missing 'review' field.",
+            )        
     except LLMParseError as exc:
         raise HTTPException(status_code=500, detail=f"LLM output invalid: {exc}") from exc
 
@@ -751,9 +749,6 @@ def update_budget_settings(
     payload: BudgetUpdate,
     db: Session = Depends(get_db),
 ) -> BudgetSettingsModel:
-    try:
-        settings = _get_or_create_budget(db)
-    except SarvamAPIError as exc:
-        raise HTTPException(status_code=502, detail=f"Budget settings unavailable: {exc}") from exc
+    settings = _get_or_create_budget(db)
     return _apply_budget_update(db, settings, payload.period, payload.spend_limit)
 

@@ -183,13 +183,6 @@ def test_nudges_empty_db(client: TestClient) -> None:
     data = resp.json()
     assert any(a["type"] == "zero_data" for a in data["alerts"])
 
-
-def test_nudges_failure(client: TestClient) -> None:
-    with patch("app.api.routes.chat._get_or_create_budget", side_effect=SarvamAPIError("budget error")):
-        resp = client.get("/chat/nudges")
-    assert resp.status_code == 502
-
-
 def test_summary_empty_db(client: TestClient) -> None:
     with patch("app.api.routes.chat._LLM105BClient") as MockClient:
         instance = MockClient.return_value
@@ -218,7 +211,7 @@ def test_summary_bad_llm_output(client: TestClient) -> None:
         instance = MockClient.return_value
         instance._call.return_value = {"wrong": "field"}
         resp = client.get("/chat/summary?period=week")
-    assert resp.status_code == 500
+    assert resp.status_code == 422
 
 
 def test_patch_budget_settings(client: TestClient, db_session: Session) -> None:
@@ -257,16 +250,6 @@ def test_patch_budget_empty_db(client: TestClient, db_session: Session) -> None:
         data = resp.json()
         assert data["period"] == "month"
         assert data["spend_limit"] == "10000.00"
-
-
-def test_patch_budget_failure(client: TestClient) -> None:
-    with patch("app.api.routes.chat._get_or_create_budget", side_effect=SarvamAPIError("budget error")):
-        resp = client.patch(
-            "/chat/settings/budget",
-            json={"period": "month", "spend_limit": "10000.00"},
-        )
-    assert resp.status_code == 502
-
 
 def test_patch_budget_invalid(client: TestClient) -> None:
     resp = client.patch(
