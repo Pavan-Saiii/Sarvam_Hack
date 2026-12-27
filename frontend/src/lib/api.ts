@@ -355,3 +355,134 @@ export function resolveReviewItem(
     body: JSON.stringify(payload),
   });
 }
+
+// --- Phase 3: Ledger & AI Assistant Schemas (app/api/routes/expenses.py, app/schemas/chat.py) ---
+
+export interface ExpensesQuery {
+  status?: ExpenseStatus;
+  payment_mode?: PaymentMode;
+  transaction_type?: TransactionType;
+  start_date?: string;
+  end_date?: string;
+}
+
+export interface ExpenseUpdatePayload {
+  amount?: string;
+  category?: string | null;
+  occurred_at?: string;
+  description?: string;
+  utr_id?: string | null;
+  source?: string;
+  payment_mode?: PaymentMode;
+  status?: ExpenseStatus;
+  transaction_type?: TransactionType;
+  is_split?: boolean;
+  parent_transaction_id?: string | null;
+  is_deleted?: boolean;
+}
+
+export interface ChatHistoryItem {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface BudgetSnapshot {
+  period: BudgetPeriod;
+  spend_limit: string;
+  current_period_spend: string;
+  remaining_budget: string;
+  today_logged_count: number;
+  pending_draft_count: number;
+}
+
+export interface ChatResponse {
+  reply: string;
+  transcript: string | null;
+  action_taken: string | null;
+  budget_snapshot: BudgetSnapshot | null;
+  status: string | null;
+  is_deleted: boolean | null;
+}
+
+export interface SendChatMessagePayload {
+  message?: string;
+  transcript?: string;
+  audio?: { blob: Blob; filename: string };
+  history?: ChatHistoryItem[];
+}
+
+// --- Phase 3 Endpoint Helpers ---
+
+export function getExpenses(
+  params: ExpensesQuery = {},
+  signal?: AbortSignal,
+): Promise<ExpenseResponse[]> {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set("status", params.status);
+  if (params.payment_mode) qs.set("payment_mode", params.payment_mode);
+  if (params.transaction_type)
+    qs.set("transaction_type", params.transaction_type);
+  if (params.start_date) qs.set("start_date", params.start_date);
+  if (params.end_date) qs.set("end_date", params.end_date);
+  const query = qs.toString();
+  return request<ExpenseResponse[]>(`/expenses${query ? `?${query}` : ""}`, {
+    signal,
+  });
+}
+
+export function updateExpense(
+  id: string,
+  payload: ExpenseUpdatePayload,
+): Promise<ExpenseResponse> {
+  return request<ExpenseResponse>(`/expenses/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * Soft-deletes an expense via PATCH /expenses/{id} ({ is_deleted: true }).
+ * Backend enforces soft-deletes only (no HTTP DELETE endpoint).
+ */
+export function deleteExpense(id: string): Promise<ExpenseResponse> {
+  return updateExpense(id, { is_deleted: true });
+}
+
+/**
+ * Links an incoming payback (reimbursement/income/refund) to a split parent expense.
+ * Backend route takes parent_transaction_id in the URL path and reimbursement_id in the body.
+ */
+export function linkReimbursement(
+  reimbursementId: string,
+  parentTransactionId: string,
+): Promise<ExpenseResponse> {
+  return request<ExpenseResponse>(
+    `/expenses/${parentTransactionId}/link-reimbursement`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reimbursement_id: reimbursementId }),
+    },
+  );
+}
+
+export function sendChatMessage(
+  payload: SendChatMessagePayload,
+): Promise<ChatResponse> {
+  const formData = new FormData();
+  if (payload.message && payload.message.trim()) {
+    formData.append("message", payload.message.trim());
+  }
+  if (payload.transcript && payload.transcript.trim()) {
+    formData.append("transcript", payload.transcript.trim());
+  }
+  if (payload.audio) {
+    formData.append("audio", payload.audio.blob, payload.audio.filename);
+  }
+  if (payload.history && payload.history.length > 0) {
+    formData.append("history", JSON.stringify(payload.history));
+  }
+  return request<ChatResponse>("/chat/chat", {
+    method: "POST",
+    body: formData,
+  });
+}

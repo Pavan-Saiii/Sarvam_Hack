@@ -1,18 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  CheckCircle2,
-  ListOrdered,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { CheckCircle2, X } from "lucide-react";
 import { BudgetModal } from "./components/BudgetModal";
 import { Layout, type DisplayBudget, type NavTab } from "./components/Layout";
-import { PlaceholderPage } from "./components/PlaceholderPage";
 import { QuickLogModal } from "./components/QuickLogModal";
-import type { BudgetSettings, ExpenseResponse } from "./lib/api";
+import type { BudgetSettings, ChatResponse, ExpenseResponse } from "./lib/api";
 import { formatInr } from "./lib/format";
+import { Assistant } from "./pages/Assistant";
 import { Dashboard } from "./pages/Dashboard";
 import { ImportReconcile } from "./pages/ImportReconcile";
+import { Transactions } from "./pages/Transactions";
 
 const BUDGET_STORAGE_KEY = "lekha_budget_settings_v1";
 
@@ -38,6 +34,7 @@ function loadCachedBudget(): BudgetSettings | null {
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [quickLogOpen, setQuickLogOpen] = useState(false);
+  const [quickLogTab, setQuickLogTab] = useState<"voice" | "manual">("voice");
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [budget, setBudget] = useState<BudgetSettings | null>(() =>
     loadCachedBudget(),
@@ -53,6 +50,11 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  const openQuickLog = useCallback((tab: "voice" | "manual" = "voice") => {
+    setQuickLogTab(tab);
+    setQuickLogOpen(true);
+  }, []);
 
   const handleLogged = useCallback((items: ExpenseResponse[]) => {
     setRefreshKey((k) => k + 1);
@@ -101,6 +103,32 @@ export default function App() {
     }
   }, []);
 
+  const handleChatAction = useCallback((res: ChatResponse) => {
+    if (res.budget_snapshot) {
+      const nowIso = new Date().toISOString();
+      const updatedBudget: BudgetSettings = {
+        period: res.budget_snapshot.period,
+        spend_limit: res.budget_snapshot.spend_limit,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setBudget(updatedBudget);
+      setInferredBudget(null);
+      try {
+        window.localStorage.setItem(
+          BUDGET_STORAGE_KEY,
+          JSON.stringify(updatedBudget),
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    setRefreshKey((k) => k + 1);
+    if (res.action_taken) {
+      setToast(res.action_taken);
+    }
+  }, []);
+
   const displayBudget: DisplayBudget | null = budget
     ? { period: budget.period, spendLimit: budget.spend_limit }
     : inferredBudget;
@@ -111,7 +139,7 @@ export default function App() {
       onTabChange={setActiveTab}
       displayBudget={displayBudget}
       onEditBudget={() => setBudgetModalOpen(true)}
-      onQuickLog={() => setQuickLogOpen(true)}
+      onQuickLog={() => openQuickLog("voice")}
       onRefresh={handleRefresh}
     >
       {toast && (
@@ -143,22 +171,15 @@ export default function App() {
           refreshKey={refreshKey}
           budget={budget}
           onInferredBudget={handleInferredBudget}
-          onQuickLog={() => setQuickLogOpen(true)}
+          onQuickLog={() => openQuickLog("voice")}
         />
       )}
 
       {activeTab === "transactions" && (
-        <PlaceholderPage
-          title="Transactions"
-          phaseLabel="Phase 2"
-          description="Browse, filter, edit, and remove entries in your ledger with split bill linking and reimbursement tracking."
-          icon={ListOrdered}
-          highlights={[
-            "Filter by status, payment mode, and date range",
-            "Quick inline edits for category and description",
-            "Link incoming reimbursements directly to split bills",
-          ]}
-          onQuickLog={() => setQuickLogOpen(true)}
+        <Transactions
+          refreshKey={refreshKey}
+          onOpenManualLog={() => openQuickLog("manual")}
+          onDataChanged={handleDataChanged}
         />
       )}
 
@@ -170,22 +191,12 @@ export default function App() {
       )}
 
       {activeTab === "assistant" && (
-        <PlaceholderPage
-          title="AI Assistant"
-          phaseLabel="Phase 3"
-          description="Ask questions about your finances in English or regional languages via text or voice, grounded in your ledger."
-          icon={Sparkles}
-          highlights={[
-            "Conversational Q&A over spend, categories, and pending drafts",
-            "Voice queries transcribed with Sarvam Saaras",
-            "Quick actions for draft approvals and budget updates",
-          ]}
-          onQuickLog={() => setQuickLogOpen(true)}
-        />
+        <Assistant onChatAction={handleChatAction} />
       )}
 
       <QuickLogModal
         open={quickLogOpen}
+        initialTab={quickLogTab}
         onClose={() => setQuickLogOpen(false)}
         onLogged={handleLogged}
       />
