@@ -50,7 +50,7 @@ const CATEGORY_SUGGESTIONS = [
 const PAYMENT_MODES: Array<{ value: PaymentMode; label: string }> = [
   { value: "upi", label: "UPI" },
   { value: "cash", label: "Cash" },
-  { value: "unknown", label: "Unknown" },
+  { value: "unknown", label: "Other" },
 ];
 
 const TRANSACTION_TYPES: Array<{ value: TransactionType; label: string }> = [
@@ -401,7 +401,7 @@ export function QuickLogModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="quick-log-modal-title"
@@ -411,17 +411,17 @@ export function QuickLogModal({
         }
       }}
     >
-      <div className="overscroll-contain-modal max-h-[92vh] w-full overflow-y-auto rounded-t-xl border border-zinc-200 bg-white shadow-lg sm:max-w-lg sm:rounded-lg">
+      <div className="overscroll-contain-modal max-h-[92vh] w-full overflow-y-auto rounded-t-3xl border border-white/10 bg-[#121215] sm:max-w-lg sm:rounded-3xl">
         {/* Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white px-6 py-4">
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-white/[0.06] bg-[#121215]/95 px-6 py-4 backdrop-blur-md">
           <div>
             <h2
               id="quick-log-modal-title"
-              className="text-base font-semibold text-slate-900"
+              className="font-editorial text-2xl tracking-tight text-white"
             >
-              Quick Log
+              Quick log
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-zinc-400">
               Saved as draft until verified by bank/UPI statement
             </p>
           </div>
@@ -432,46 +432,48 @@ export function QuickLogModal({
               onClose();
             }}
             disabled={isBusy}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-full p-1.5 text-zinc-400 transition-colors duration-150 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
             aria-label="Close quick log modal"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         {/* Mode Tabs */}
         <div className="px-6 pt-4">
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+          <div className="grid grid-cols-2 gap-1.5 rounded-full border border-white/[0.08] bg-[#18181B] p-1">
             <button
               type="button"
               disabled={isRecording || isBusy}
+              aria-pressed={activeTab === "voice"}
               onClick={() => {
                 setActiveTab("voice");
                 setCreatedItems(null);
               }}
-              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+              className={`inline-flex items-center justify-center gap-2 rounded-full px-3 py-2 text-xs font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] ${
                 activeTab === "voice"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white text-[#09090B]"
+                  : "text-zinc-400 hover:text-white"
               }`}
             >
-              <Mic className="h-4 w-4" />
+              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               Voice Note
             </button>
             <button
               type="button"
               disabled={isRecording || isBusy}
+              aria-pressed={activeTab === "manual"}
               onClick={() => {
                 setActiveTab("manual");
                 setCreatedItems(null);
               }}
-              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+              className={`inline-flex items-center justify-center gap-2 rounded-full px-3 py-2 text-xs font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] ${
                 activeTab === "manual"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-white text-[#09090B]"
+                  : "text-zinc-400 hover:text-white"
               }`}
             >
-              <Plus className="h-4 w-4" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Manual Entry
             </button>
           </div>
@@ -480,48 +482,48 @@ export function QuickLogModal({
         {/* Content */}
         <div className="px-6 py-5">
           {createdItems && createdItems.length > 0 && (
-            <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            <div className="mb-5 rounded-2xl border border-emerald-400/25 bg-emerald-400/[0.07] p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
                 {createdItems.length === 1
                   ? "1 draft logged"
                   : `${createdItems.length} drafts logged`}
               </div>
-              <ul className="mt-3 divide-y divide-emerald-200/70">
+              <ul className="mt-3 divide-y divide-white/[0.08]">
                 {createdItems.map((item) => (
                   <li
                     key={item.id}
                     className="flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-slate-900">
+                      <p className="truncate text-sm font-medium text-white">
                         {item.description || "Untitled entry"}
                       </p>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                        <span className="rounded-md bg-white px-1.5 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-300">
+                        <span className="rounded-full border border-white/10 bg-[#18181B] px-2 py-0.5 font-medium text-zinc-200">
                           {item.category || "Uncategorized"}
                         </span>
-                        <span className="rounded-md bg-white px-1.5 py-0.5 font-medium uppercase text-slate-600 ring-1 ring-slate-200">
+                        <span className="rounded-full border border-white/10 bg-[#18181B] px-2 py-0.5 font-medium uppercase text-zinc-300">
                           {item.payment_mode}
                         </span>
-                        <span className="rounded-md bg-white px-1.5 py-0.5 capitalize text-slate-600 ring-1 ring-slate-200">
+                        <span className="rounded-full border border-white/10 bg-[#18181B] px-2 py-0.5 capitalize text-zinc-300">
                           {item.transaction_type}
                         </span>
                         {item.is_split && (
-                          <span className="rounded-md bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800 ring-1 ring-amber-200">
+                          <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 font-medium text-amber-300">
                             Split
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 text-[11px] text-slate-500">
+                      <p className="font-meta mt-1.5 text-zinc-400">
                         {formatIstDateTime(item.occurred_at)} IST
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
-                      <p className="tabular-nums text-sm font-semibold text-[#09090B]">
+                      <p className="tabular-nums text-sm font-semibold tracking-tight text-white">
                         {formatInr(item.amount)}
                       </p>
-                      <span className="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium capitalize text-amber-800">
+                      <span className="mt-1 inline-block rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] font-medium capitalize text-amber-300">
                         {item.status}
                       </span>
                     </div>
@@ -532,14 +534,14 @@ export function QuickLogModal({
                 <button
                   type="button"
                   onClick={() => setCreatedItems(null)}
-                  className="rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-50"
+                  className="rounded-full border border-white/15 bg-[#18181B] px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
                 >
                   Log another
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800"
+                  className="rounded-full bg-[#CCFF00] px-4 py-1.5 text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#D9FF33] focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 >
                   Done
                 </button>
@@ -549,16 +551,16 @@ export function QuickLogModal({
 
           {activeTab === "voice" ? (
             <div className="space-y-4">
-              <div className="flex flex-col items-center rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 px-6 py-8 text-center">
+              <div className="flex flex-col items-center rounded-2xl border border-dashed border-white/15 bg-[#18181B]/70 px-6 py-8 text-center">
                 {voiceSubmitting ? (
                   <>
-                    <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">
-                      <Loader2 className="h-7 w-7 animate-spin" />
+                    <div className="flex h-16 w-16 items-center justify-center rounded-full border border-[#CCFF00]/30 bg-[#CCFF00]/10 text-[#CCFF00]">
+                      <Loader2 className="h-7 w-7 animate-spin" aria-hidden="true" />
                     </div>
-                    <p className="mt-4 text-sm font-medium text-slate-900">
+                    <p className="mt-4 text-sm font-medium text-white">
                       Transcribing with Saaras &amp; parsing…
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 text-xs text-zinc-400">
                       {uploadedFileName
                         ? `Processing ${uploadedFileName}`
                         : "Extracting amounts, categories, and split hints"}
@@ -569,15 +571,15 @@ export function QuickLogModal({
                     <button
                       type="button"
                       onClick={handleStopRecording}
-                      className="flex h-16 w-16 items-center justify-center rounded-full bg-rose-600 text-white shadow-sm ring-4 ring-rose-100 transition-transform hover:bg-rose-700 active:scale-95"
+                      className="flex h-16 w-16 items-center justify-center rounded-full bg-[#FF5C5C] text-[#09090B] ring-4 ring-[#FF5C5C]/25 transition-transform hover:bg-[#ff7373] focus:outline-none focus-visible:ring-2 focus-visible:ring-white active:scale-95"
                       aria-label="Stop recording"
                     >
-                      <Square className="h-6 w-6 fill-current" />
+                      <Square className="h-6 w-6 fill-current" aria-hidden="true" />
                     </button>
-                    <p className="tabular-nums mt-4 text-lg font-semibold text-rose-700">
+                    <p className="tabular-nums mt-4 text-lg font-semibold text-[#FF5C5C]">
                       {formatElapsedSeconds(elapsedSeconds)}
                     </p>
-                    <p className="mt-1 text-xs text-zinc-600">
+                    <p className="mt-1 text-xs text-zinc-400">
                       Recording… tap stop to transcribe and log
                     </p>
                   </>
@@ -586,16 +588,16 @@ export function QuickLogModal({
                     <button
                       type="button"
                       onClick={() => void handleStartRecording()}
-                      className="flex h-16 w-16 items-center justify-center rounded-full bg-[#065F46] text-white shadow-sm transition-[background-color,transform] duration-150 hover:bg-[#064E3B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46] focus-visible:ring-offset-2 active:scale-95"
+                      className="flex h-16 w-16 items-center justify-center rounded-full bg-[#CCFF00] text-[#09090B] shadow-[0_0_24px_rgba(204,255,0,0.28)] transition-[background-color,transform] duration-150 hover:bg-[#D9FF33] focus:outline-none focus-visible:ring-2 focus-visible:ring-white active:scale-95"
                       aria-label="Start recording"
                     >
-                      <Mic className="h-7 w-7" aria-hidden="true" />
+                      <Mic className="h-7 w-7 stroke-[2.25]" aria-hidden="true" />
                     </button>
-                    <p className="mt-4 text-sm font-medium text-slate-900">
+                    <p className="mt-4 text-sm font-medium text-white">
                       Tap to speak your expense
                     </p>
-                    <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">
-                      Supports English &amp; regional languages. Try mentioning
+                    <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-400">
+                      Supports English &amp; regional languages. Mention
                       multiple items in one note, cash vs. UPI, or split bills.
                     </p>
                   </>
@@ -603,9 +605,9 @@ export function QuickLogModal({
               </div>
 
               <div className="relative flex items-center py-1">
-                <div className="grow border-t border-slate-200" />
-                <span className="mx-3 shrink-0 text-xs text-slate-400">or</span>
-                <div className="grow border-t border-slate-200" />
+                <div className="grow border-t border-white/[0.08]" />
+                <span className="font-meta mx-3 shrink-0 text-zinc-400">or</span>
+                <div className="grow border-t border-white/[0.08]" />
               </div>
 
               <div>
@@ -615,28 +617,29 @@ export function QuickLogModal({
                   accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac,.aac"
                   onChange={handleFileChange}
                   disabled={isRecording || voiceSubmitting}
-                  className="sr-only"
+                  className="peer sr-only"
                   id="voice-file-upload"
                 />
                 <label
                   htmlFor="voice-file-upload"
-                  className={`flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 ${
+                  className={`flex w-full items-center justify-center gap-2 rounded-full border border-white/10 bg-[#18181B] px-4 py-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/20 hover:bg-white/[0.06] hover:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-[#CCFF00] ${
                     isRecording || voiceSubmitting
                       ? "pointer-events-none opacity-50"
                       : "cursor-pointer"
                   }`}
                 >
-                  <Upload className="h-4 w-4 text-slate-500" />
+                  <Upload className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                   Upload audio file
-                  <span className="text-xs font-normal text-slate-400">
-                    (max 15 MB)
-                  </span>
+                  <span className="font-normal text-zinc-400">(max 15 MB)</span>
                 </label>
               </div>
 
               {voiceError && (
-                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-[#FF5C5C]/30 bg-[#FF5C5C]/[0.08] px-3.5 py-2.5 text-xs text-[#FF5C5C]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{voiceError}</span>
                 </div>
               )}
@@ -647,12 +650,12 @@ export function QuickLogModal({
                 <div>
                   <label
                     htmlFor="manual-amount"
-                    className="block text-xs font-medium text-slate-700"
+                    className="font-meta block text-zinc-400"
                   >
-                    Amount (INR) <span className="text-rose-500">*</span>
+                    Amount (INR) <span className="text-[#FF5C5C]">*</span>
                   </label>
                   <div className="relative mt-1.5">
-                    <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-sm font-medium text-slate-500">
+                    <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-sm font-medium text-zinc-400">
                       ₹
                     </span>
                     <input
@@ -665,8 +668,8 @@ export function QuickLogModal({
                       required
                       value={amount}
                       onChange={(e) => setAmount(e.target.value)}
-                      placeholder="250.00…"
-                      className="tabular-nums w-full rounded-md border border-zinc-200 bg-white py-2 pl-8 pr-3 text-sm text-[#09090B] placeholder:text-zinc-400 focus:border-[#065F46] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]/25"
+                      placeholder="250.00"
+                      className="tabular-nums w-full rounded-xl border border-white/10 bg-[#18181B] py-2.5 pl-8 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-[#CCFF00]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]/30"
                     />
                   </div>
                 </div>
@@ -674,7 +677,7 @@ export function QuickLogModal({
                 <div>
                   <label
                     htmlFor="manual-category"
-                    className="block text-xs font-medium text-slate-700"
+                    className="font-meta block text-zinc-400"
                   >
                     Category
                   </label>
@@ -687,8 +690,8 @@ export function QuickLogModal({
                     maxLength={100}
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    placeholder="Food & Dining…"
-                    className="mt-1.5 w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-[#09090B] placeholder:text-zinc-400 focus:border-[#065F46] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]/25"
+                    placeholder="Food & Dining"
+                    className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#18181B] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#CCFF00]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]/30"
                   />
                   <datalist id="expense-category-options">
                     {CATEGORY_SUGGESTIONS.map((item) => (
@@ -701,7 +704,7 @@ export function QuickLogModal({
               <div>
                 <label
                   htmlFor="manual-description"
-                  className="block text-xs font-medium text-slate-700"
+                  className="font-meta block text-zinc-400"
                 >
                   Description
                 </label>
@@ -712,8 +715,8 @@ export function QuickLogModal({
                   autoComplete="off"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Lunch with team at MTR…"
-                  className="mt-1.5 w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-[#09090B] placeholder:text-zinc-400 focus:border-[#065F46] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]/25"
+                  placeholder="Lunch with team at MTR"
+                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#18181B] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#CCFF00]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]/30"
                 />
               </div>
 
@@ -721,7 +724,7 @@ export function QuickLogModal({
                 <div>
                   <label
                     htmlFor="manual-payment-mode"
-                    className="block text-xs font-medium text-slate-700"
+                    className="font-meta block text-zinc-400"
                   >
                     Payment Mode
                   </label>
@@ -732,7 +735,7 @@ export function QuickLogModal({
                     onChange={(e) =>
                       setPaymentMode(e.target.value as PaymentMode)
                     }
-                    className="mt-1.5 w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-[#09090B] focus:border-[#065F46] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]/25"
+                    className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#18181B] px-3 py-2.5 text-sm text-white focus:border-[#CCFF00]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]/30"
                   >
                     {PAYMENT_MODES.map((mode) => (
                       <option key={mode.value} value={mode.value}>
@@ -745,7 +748,7 @@ export function QuickLogModal({
                 <div>
                   <label
                     htmlFor="manual-transaction-type"
-                    className="block text-xs font-medium text-slate-700"
+                    className="font-meta block text-zinc-400"
                   >
                     Transaction Type
                   </label>
@@ -756,7 +759,7 @@ export function QuickLogModal({
                     onChange={(e) =>
                       setTransactionType(e.target.value as TransactionType)
                     }
-                    className="mt-1.5 w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-[#09090B] focus:border-[#065F46] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]/25"
+                    className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#18181B] px-3 py-2.5 text-sm text-white focus:border-[#CCFF00]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]/30"
                   >
                     {TRANSACTION_TYPES.map((tx) => (
                       <option key={tx.value} value={tx.value}>
@@ -767,12 +770,10 @@ export function QuickLogModal({
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+              <label className="flex cursor-pointer items-center justify-between rounded-2xl border border-white/[0.08] bg-[#18181B] px-4 py-3">
                 <div>
-                  <p className="text-sm font-medium text-slate-900">
-                    Split Bill?
-                  </p>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-sm font-medium text-white">Split Bill?</p>
+                  <p className="text-xs text-zinc-400">
                     Mark fronted group bills so reimbursements can be netted
                   </p>
                 </div>
@@ -780,13 +781,16 @@ export function QuickLogModal({
                   type="checkbox"
                   checked={isSplit}
                   onChange={(e) => setIsSplit(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                  className="h-4 w-4 rounded border-white/20 bg-[#121215] accent-[#CCFF00] focus:ring-[#CCFF00]"
                 />
               </label>
 
               {manualError && (
-                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-[#FF5C5C]/30 bg-[#FF5C5C]/[0.08] px-3.5 py-2.5 text-xs text-[#FF5C5C]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{manualError}</span>
                 </div>
               )}
@@ -796,17 +800,17 @@ export function QuickLogModal({
                   type="button"
                   onClick={onClose}
                   disabled={manualSubmitting}
-                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                  className="rounded-full border border-white/10 bg-[#18181B] px-4 py-2 text-xs font-medium text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={manualSubmitting}
-                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
+                  className="inline-flex items-center gap-2 rounded-full bg-[#CCFF00] px-5 py-2 text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#D9FF33] focus:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-60"
                 >
                   {manualSubmitting && (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   )}
                   Save Draft
                 </button>

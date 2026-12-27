@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
-  ArrowRight,
+  ArrowUpRight,
   CheckCircle2,
   Info,
   Mic,
@@ -10,7 +10,6 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import {
   ApiError,
   getAnalyticsSummary,
@@ -30,16 +29,16 @@ import {
 } from "../lib/format";
 import type { DisplayBudget } from "../components/Layout";
 
-// Restrained monochrome + forest-green ramp for category slices
-const DONUT_COLORS = [
-  "#065F46", // Deep forest green (primary accent)
-  "#18181B", // Zinc 900
-  "#52525B", // Zinc 600
-  "#71717A", // Zinc 500
-  "#A1A1AA", // Zinc 400
-  "#047857", // Forest mid
-  "#D4D4D8", // Zinc 300
-  "#3F3F46", // Zinc 700
+// Monochrome stone/zinc ramp for ranked category bars (keeps #CCFF00 strictly restrained)
+const CATEGORY_BAR_SHADES = [
+  "bg-zinc-100",
+  "bg-zinc-300",
+  "bg-zinc-400",
+  "bg-zinc-500",
+  "bg-zinc-600",
+  "bg-zinc-600/80",
+  "bg-zinc-700",
+  "bg-zinc-700/80",
 ];
 
 interface DashboardProps {
@@ -50,7 +49,7 @@ interface DashboardProps {
 }
 
 function getNudgeStyles(priority: number): {
-  border: string;
+  container: string;
   icon: typeof AlertCircle;
   iconColor: string;
   label: string;
@@ -58,46 +57,46 @@ function getNudgeStyles(priority: number): {
 } {
   if (priority <= 1) {
     return {
-      border: "border-l-rose-700",
+      container: "border-[#FF5C5C]/30 bg-[#FF5C5C]/[0.08] text-zinc-100",
       icon: ShieldAlert,
-      iconColor: "text-rose-700",
+      iconColor: "text-[#FF5C5C]",
       label: "Over budget",
-      labelColor: "text-rose-700",
+      labelColor: "text-[#FF5C5C]",
     };
   }
   if (priority === 2) {
     return {
-      border: "border-l-amber-700",
+      container: "border-amber-400/25 bg-amber-400/[0.08] text-zinc-100",
       icon: AlertTriangle,
-      iconColor: "text-amber-700",
+      iconColor: "text-amber-300",
       label: "Budget warning",
-      labelColor: "text-amber-700",
+      labelColor: "text-amber-300",
     };
   }
   if (priority === 3) {
     return {
-      border: "border-l-amber-600",
+      container: "border-amber-400/20 bg-amber-400/[0.06] text-zinc-100",
       icon: AlertCircle,
-      iconColor: "text-amber-700",
+      iconColor: "text-amber-300",
       label: "Pending review",
-      labelColor: "text-amber-700",
+      labelColor: "text-amber-300",
     };
   }
   if (priority === 4) {
     return {
-      border: "border-l-zinc-400",
+      container: "border-white/[0.1] bg-[#18181B] text-zinc-200",
       icon: Info,
-      iconColor: "text-zinc-600",
+      iconColor: "text-zinc-400",
       label: "Reminder",
-      labelColor: "text-zinc-600",
+      labelColor: "text-zinc-300",
     };
   }
   return {
-    border: "border-l-[#065F46]",
+    container: "border-white/[0.1] bg-[#18181B] text-zinc-200",
     icon: Info,
-    iconColor: "text-[#065F46]",
+    iconColor: "text-zinc-300",
     label: "Getting started",
-    labelColor: "text-[#065F46]",
+    labelColor: "text-zinc-200",
   };
 }
 
@@ -113,8 +112,9 @@ function parseReviewSections(review: string): ParsedReviewSection[] | null {
     .replace(/\*\*/g, "")
     .trim();
 
+  // Match markers both at line starts and inline within a single paragraph
   const headerRegex =
-    /(?:^|\n)\s*(?:[-*•]\s*)?(what went right|what went wrong|what to do|actionable tip|next step|1 actionable tip)\s*:\s*/gi;
+    /(?:^|[\n\r]|\s+)(?:[-*•]\s*)?(what went right|what went wrong|what to do|1 actionable tip|one actionable tip|actionable tip|on track|watch out|next step)\s*:\s*/gi;
 
   const matches = Array.from(normalized.matchAll(headerRegex));
   if (matches.length < 2) {
@@ -135,16 +135,44 @@ function parseReviewSections(review: string): ParsedReviewSection[] | null {
     const text = normalized.slice(contentStart, contentEnd).trim();
     if (!text) continue;
 
-    if (rawHeader.includes("right")) {
-      sections.push({ key: "on_track", label: "On Track", text });
-    } else if (rawHeader.includes("wrong")) {
-      sections.push({ key: "watch_out", label: "Watch Out", text });
+    if (rawHeader.includes("right") || rawHeader.includes("on track")) {
+      sections.push({ key: "on_track", label: "On track", text });
+    } else if (rawHeader.includes("wrong") || rawHeader.includes("watch out")) {
+      sections.push({ key: "watch_out", label: "Watch out", text });
     } else {
-      sections.push({ key: "next_step", label: "Next Step", text });
+      sections.push({ key: "next_step", label: "Next step", text });
     }
   }
 
   return sections.length >= 2 ? sections : null;
+}
+
+const NUDGE_INR_FORMATTER = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function formatNudgeMessage(message: string): string {
+  const formattedAmounts = message.replace(
+    /₹\s*(-?[0-9,]+(?:\.\d+)?)/g,
+    (fullMatch, rawNum: string) => {
+      const parsed = Number(rawNum.replace(/,/g, ""));
+      if (!Number.isFinite(parsed)) return fullMatch;
+      return NUDGE_INR_FORMATTER.format(parsed);
+    },
+  );
+
+  return formattedAmounts.replace(
+    /(\d+)\s+draft expense\(es\)\s+need review\.?/gi,
+    (_, countStr: string) => {
+      const count = Number(countStr);
+      return count === 1
+        ? "1 draft expense needs review."
+        : `${countStr} draft expenses need review.`;
+    },
+  );
 }
 
 function parseLimitFromNudges(alerts: NudgeAlert[]): string | null {
@@ -157,40 +185,32 @@ function parseLimitFromNudges(alerts: NudgeAlert[]): string | null {
   return null;
 }
 
-interface DonutDatum {
+function formatMonthOnly(year: number, month: number): string {
+  const date = new Date(Date.UTC(year, month - 1, 15));
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    month: "long",
+  }).format(date);
+}
+
+function formatShortIstDayMonth(isoString: string | null | undefined): string {
+  if (!isoString) return "";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+  }).format(date);
+}
+
+interface CategoryRow {
   category: string;
   value: number;
   rawTotal: string;
   share: number;
-  color: string;
-}
-
-interface DonutTooltipProps {
-  active?: boolean;
-  payload?: Array<{ payload?: DonutDatum }>;
-}
-
-function DonutTooltip({ active, payload }: DonutTooltipProps) {
-  const datum = payload?.[0]?.payload;
-  if (!active || !datum) return null;
-  return (
-    <div className="rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs shadow-sm">
-      <div className="flex items-center gap-1.5">
-        <span
-          className="h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: datum.color }}
-          aria-hidden="true"
-        />
-        <span className="font-medium text-zinc-700">{datum.category}</span>
-      </div>
-      <p className="tabular-nums mt-0.5 font-semibold text-[#09090B]">
-        {formatInr(datum.rawTotal)}
-        <span className="ml-1.5 font-normal text-zinc-500">
-          {datum.share.toFixed(1)}%
-        </span>
-      </p>
-    </div>
-  );
+  relativeWidth: number;
+  barClass: string;
 }
 
 export function Dashboard({
@@ -341,22 +361,27 @@ export function Dashboard({
 
   const categoryBreakdown = useMemo(() => {
     if (!analytics || analytics.category_breakdown.length === 0) {
-      return { total: 0, items: [] as DonutDatum[] };
+      return { total: 0, items: [] as CategoryRow[] };
     }
     const rawItems = analytics.category_breakdown.slice(0, 8);
     const allTotal = analytics.category_breakdown.reduce(
       (sum, item) => sum + decimalToNumber(item.total),
       0,
     );
+    const maxValue = Math.max(
+      ...rawItems.map((item) => decimalToNumber(item.total)),
+      1,
+    );
 
-    const items: DonutDatum[] = rawItems.map((item, idx) => {
+    const items: CategoryRow[] = rawItems.map((item, idx) => {
       const value = decimalToNumber(item.total);
       return {
         category: item.category,
         value,
         rawTotal: item.total,
         share: allTotal > 0 ? (value / allTotal) * 100 : 0,
-        color: DONUT_COLORS[idx % DONUT_COLORS.length] ?? "#71717A",
+        relativeWidth: Math.max(4, (value / maxValue) * 100),
+        barClass: CATEGORY_BAR_SHADES[idx] ?? "bg-zinc-700",
       };
     });
 
@@ -398,12 +423,13 @@ export function Dashboard({
     if (limitNum !== null && limitNum > 0) {
       const spent = Math.max(0, limitNum - variance);
       percentUsed = (spent / limitNum) * 100;
-      clampedBarWidth = Math.min(100, Math.max(spent > 0 ? 2 : 0, percentUsed));
+      clampedBarWidth = Math.min(100, Math.max(spent > 0 ? 3 : 0, percentUsed));
     }
 
     return {
       varianceStr,
       variance,
+      absVarianceStr: Math.abs(variance).toFixed(2),
       isOver,
       limitStr,
       percentUsed,
@@ -424,80 +450,76 @@ export function Dashboard({
     });
   }
 
+  const monthName = analytics
+    ? formatMonthOnly(analytics.year, analytics.month)
+    : new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        month: "long",
+      }).format(new Date());
+
   const periodLabel = analytics
     ? formatMonthYear(analytics.year, analytics.month)
-    : "Current month";
+    : monthName;
+
+  const verifiedShortDate = analytics?.verified_through
+    ? formatShortIstDayMonth(analytics.verified_through)
+    : null;
+
+  const budgetPeriodShort = effectiveBudget?.period === "month" ? "mo" : "wk";
 
   return (
-    <div>
-      {/* Page Header */}
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200 pb-5">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-[-0.025em] text-[#09090B]">
-            Dashboard
-          </h1>
-          <p className="mt-1 text-sm text-zinc-600">{periodLabel} overview</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setManualRefreshTick((n) => n + 1)}
-          disabled={analyticsLoading}
-          className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-[#09090B] transition-colors duration-150 hover:border-zinc-300 hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46] focus-visible:ring-offset-1 disabled:opacity-60"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 text-zinc-600 ${analyticsLoading ? "animate-spin" : ""}`}
-            aria-hidden="true"
-          />
-          <span>{analyticsLoading ? "Refreshing…" : "Refresh"}</span>
-        </button>
-      </header>
-
-      {/* Proactive Nudges (Flat Hairline-Divided Strip) */}
+    <div className="space-y-5">
+      {/* Slim Dismissible Nudge Strip */}
       {(visibleNudges.length > 0 || nudgesError) && (
         <section
           aria-label="Alerts"
           aria-live="polite"
-          className="border-b border-zinc-200"
+          className="space-y-2"
         >
           {nudgesError && (
-            <div className="flex items-center gap-2 border-l-2 border-l-rose-700 py-3 pl-3 text-xs text-rose-700">
+            <div className="flex items-center gap-2.5 rounded-full border border-[#FF5C5C]/30 bg-[#FF5C5C]/[0.08] px-4 py-2 text-xs text-[#FF5C5C]">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Could not load alerts: {nudgesError}</span>
+              <span className="min-w-0 break-words">
+                Could not load alerts: {nudgesError}
+              </span>
             </div>
           )}
-          <ul className="divide-y divide-zinc-100">
-            {visibleNudges.map((nudge) => {
-              const style = getNudgeStyles(nudge.priority);
-              const Icon = style.icon;
-              return (
-                <li
-                  key={`${nudge.type}:${nudge.message}`}
-                  className={`flex items-center justify-between gap-3 border-l-2 py-2.5 pl-3 pr-1 text-[13px] ${style.border}`}
+          {visibleNudges.map((nudge) => {
+            const style = getNudgeStyles(nudge.priority);
+            const Icon = style.icon;
+            return (
+              <div
+                key={`${nudge.type}:${nudge.message}`}
+                className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs sm:rounded-full ${style.container}`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${style.iconColor}`}
+                    aria-hidden="true"
+                  />
+                  <p className="min-w-0 break-words leading-snug">
+                    <span className={`font-semibold ${style.labelColor}`}>
+                      {style.label}
+                    </span>
+                    <span className="mx-1.5 text-white/25" aria-hidden="true">
+                      /
+                    </span>
+                    <span className="text-zinc-200">
+                      {formatNudgeMessage(nudge.message)}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDismissNudge(nudge)}
+                  className="shrink-0 rounded-full p-1 text-zinc-400 transition-colors duration-150 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
+                  aria-label={`Dismiss ${style.label} alert`}
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Icon
-                      className={`h-3.5 w-3.5 shrink-0 ${style.iconColor}`}
-                      aria-hidden="true"
-                    />
-                    <p className="min-w-0 break-words leading-snug text-[#09090B]">
-                      <span className={`font-medium ${style.labelColor}`}>
-                        {style.label}:
-                      </span>{" "}
-                      {nudge.message}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDismissNudge(nudge)}
-                    className="shrink-0 rounded p-1 text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-[#09090B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]"
-                    aria-label={`Dismiss ${style.label} alert`}
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
         </section>
       )}
 
@@ -505,452 +527,418 @@ export function Dashboard({
       {analyticsError && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 border-l-2 border-l-rose-700 py-3 pl-3 text-sm text-rose-800"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FF5C5C]/30 bg-[#FF5C5C]/[0.08] px-4 py-3 text-xs text-zinc-100"
         >
-          <div className="flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+          <div className="flex items-center gap-2.5">
+            <AlertCircle
+              className="h-4 w-4 shrink-0 text-[#FF5C5C]"
+              aria-hidden="true"
+            />
             <span>{analyticsError}</span>
           </div>
           <button
             type="button"
             onClick={() => setManualRefreshTick((n) => n + 1)}
-            className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-[#09090B] transition-colors duration-150 hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]"
+            className="rounded-full border border-white/15 bg-[#18181B] px-3 py-1 text-xs font-medium text-white transition-colors duration-150 hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
           >
             Retry
           </button>
         </div>
       )}
 
-      {/* 1. Unified 4-KPI Metric Band (Hairline Divided, Zero Floating Cards) */}
+      {/* 1. Hero Block — "The Monthly Vibe" */}
       <section
-        aria-label="Key metrics"
-        className="grid grid-cols-1 divide-y divide-zinc-200 border-b border-zinc-200 sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x"
+        aria-label="Monthly overview"
+        className="rounded-3xl border border-white/[0.08] bg-[#121215] p-6 sm:p-8 lg:p-10"
       >
+        {/* Top Row: Editorial Serif Heading + Verified Through Mono Tag */}
+        <div className="flex flex-wrap items-baseline justify-between gap-3">
+          <h1 className="font-editorial text-4xl italic leading-none tracking-[-0.01em] text-white sm:text-5xl">
+            {monthName}, unpacked.
+          </h1>
+          <div
+            className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#18181B] px-3 py-1"
+            title={
+              analytics?.verified_through
+                ? `Latest statement date: ${formatIstDate(analytics.verified_through)}`
+                : "Import a bank or UPI statement to verify entries"
+            }
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                verifiedShortDate ? "bg-emerald-400" : "bg-zinc-500"
+              }`}
+              aria-hidden="true"
+            />
+            <span className="font-meta text-zinc-400">
+              {verifiedShortDate
+                ? `Verified through ${verifiedShortDate}`
+                : "No statement verified"}
+            </span>
+          </div>
+        </div>
+
+        {/* Centerpiece: Massive Net Spend + Inline Sub-stats */}
         {analyticsLoading && !analytics ? (
-          [0, 1, 2, 3].map((idx) => (
-            <div
-              key={idx}
-              className={`animate-pulse py-6 ${idx === 0 ? "xl:pr-6" : idx === 3 ? "xl:pl-6" : "xl:px-6"} sm:px-4 sm:py-6 xl:px-6`}
-            >
-              <div className="h-3 w-20 rounded bg-zinc-100" />
-              <div className="mt-3 h-7 w-32 rounded bg-zinc-100" />
-              <div className="mt-2.5 h-3 w-24 rounded bg-zinc-100" />
-            </div>
-          ))
+          <div className="mt-8 animate-pulse space-y-4">
+            <div className="h-3 w-24 rounded bg-white/[0.06]" />
+            <div className="h-14 w-64 rounded-xl bg-white/[0.06]" />
+            <div className="h-4 w-56 rounded bg-white/[0.06]" />
+          </div>
         ) : (
-          <>
-            {/* Net Spend */}
-            <div className="py-6 sm:border-b sm:border-r sm:border-zinc-200 sm:pr-6 xl:border-b-0 xl:border-r-0 xl:pl-0 xl:pr-6">
-              <p className="text-xs font-medium text-zinc-500">Net Spend</p>
-              <p className="tabular-nums mt-2 text-[28px] font-semibold leading-none tracking-[-0.03em] text-[#09090B]">
-                {analytics ? formatInr(analytics.net_spend) : "—"}
-              </p>
-              <p className="mt-2.5 text-xs text-zinc-600">
-                After reimbursements &amp; refunds
+          <div className="mt-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="font-meta text-zinc-400">Net Spend</p>
+              <p className="tabular-nums mt-2 text-5xl font-semibold leading-none tracking-tight text-white sm:text-6xl">
+                {analytics ? formatInr(analytics.net_spend) : "₹0.00"}
               </p>
             </div>
 
-            {/* Gross Spend */}
-            <div className="py-6 sm:border-b sm:border-zinc-200 sm:pl-6 xl:border-b-0 xl:px-6">
-              <p className="text-xs font-medium text-zinc-500">Gross Spend</p>
-              <p className="tabular-nums mt-2 text-[28px] font-semibold leading-none tracking-[-0.03em] text-[#09090B]">
-                {analytics ? formatInr(analytics.gross_spend) : "—"}
-              </p>
-              <p className="mt-2.5 text-xs text-zinc-600">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-zinc-400 sm:pb-1">
+              <span>
+                Gross{" "}
+                <span className="tabular-nums font-medium tracking-tight text-zinc-100">
+                  {analytics ? formatInr(analytics.gross_spend) : "₹0.00"}
+                </span>
+              </span>
+              <span className="text-white/20" aria-hidden="true">
+                •
+              </span>
+              <span>
                 Reimbursed{" "}
-                <span className="tabular-nums font-medium text-[#09090B]">
+                <span className="tabular-nums font-medium tracking-tight text-zinc-100">
                   {analytics ? formatInr(analytics.total_reimbursed) : "₹0.00"}
                 </span>
-              </p>
+              </span>
             </div>
+          </div>
+        )}
 
-            {/* Budget Remaining */}
-            <div className="py-6 sm:border-r sm:border-zinc-200 sm:pr-6 xl:border-r-0 xl:px-6">
-              <div className="flex items-baseline justify-between gap-2">
-                <p className="text-xs font-medium text-zinc-500">
-                  Budget Remaining
-                </p>
-                {budgetProgress?.percentUsed !== null &&
-                  budgetProgress?.percentUsed !== undefined && (
-                    <span
-                      className={`tabular-nums text-[11px] font-medium ${
-                        budgetProgress.isOver
-                          ? "text-rose-700"
-                          : budgetProgress.percentUsed >= 80
-                            ? "text-amber-700"
-                            : "text-[#065F46]"
-                      }`}
-                    >
-                      {budgetProgress.percentUsed.toFixed(1)}%
-                    </span>
-                  )}
-              </div>
-              <p
-                className={`tabular-nums mt-2 text-[28px] font-semibold leading-none tracking-[-0.03em] ${
-                  budgetProgress?.isOver ? "text-rose-700" : "text-[#09090B]"
+        {/* Bottom of Hero: Budget HP Bar */}
+        <div className="mt-8 border-t border-white/[0.06] pt-6">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+              <span
+                className={`tabular-nums text-base font-semibold tracking-tight ${
+                  budgetProgress?.isOver ? "text-[#FF5C5C]" : "text-white"
                 }`}
               >
                 {budgetProgress
-                  ? formatInr(budgetProgress.varianceStr)
+                  ? budgetProgress.isOver
+                    ? `${formatInr(budgetProgress.absVarianceStr)} over limit`
+                    : `${formatInr(budgetProgress.varianceStr)} left`
                   : summaryLoading
-                    ? "—"
+                    ? "Calculating budget…"
                     : effectiveBudget
-                      ? formatInr(effectiveBudget.spendLimit)
-                      : "—"}
-              </p>
-              <div className="mt-3">
-                <div
-                  className="h-1 w-full overflow-hidden rounded-full bg-zinc-200"
-                  role="progressbar"
-                  aria-valuenow={
-                    budgetProgress?.percentUsed !== null &&
-                    budgetProgress?.percentUsed !== undefined
-                      ? Math.round(budgetProgress.percentUsed)
-                      : 0
-                  }
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label="Budget used percentage"
-                >
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-300 ${
-                      budgetProgress?.isOver
-                        ? "bg-rose-700"
-                        : (budgetProgress?.percentUsed ?? 0) >= 80
-                          ? "bg-amber-600"
-                          : "bg-[#065F46]"
-                    }`}
-                    style={{
-                      width: `${
-                        budgetProgress?.percentUsed !== null &&
-                        budgetProgress?.percentUsed !== undefined
-                          ? budgetProgress.clampedBarWidth
-                          : 0
-                      }%`,
-                    }}
-                  />
-                </div>
-                <p className="mt-1.5 text-xs text-zinc-600">
-                  {budgetProgress?.percentUsed !== null &&
-                  budgetProgress?.percentUsed !== undefined &&
-                  budgetProgress.limitStr ? (
-                    <>
-                      <span className="tabular-nums">
-                        {budgetProgress.percentUsed.toFixed(1)}%
-                      </span>{" "}
-                      of{" "}
-                      <span className="tabular-nums">
-                        {formatInr(budgetProgress.limitStr)}
-                      </span>{" "}
-                      used
-                    </>
-                  ) : summaryLoading ? (
-                    "Calculating usage…"
-                  ) : (
-                    "Set limit in sidebar"
-                  )}
-                </p>
-              </div>
-            </div>
-
-            {/* Verified Through */}
-            <div className="py-6 sm:pl-6 xl:pl-6 xl:pr-0">
-              <p className="text-xs font-medium text-zinc-500">
-                Verified Through
-              </p>
-              {analytics?.verified_through ? (
-                <>
-                  <p className="tabular-nums mt-2 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#09090B]">
-                    {formatIstDate(analytics.verified_through)}
-                  </p>
-                  <p className="mt-2.5 text-xs text-zinc-600">
-                    Latest bank statement date
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="mt-2 text-lg font-semibold leading-snug tracking-[-0.015em] text-[#09090B]">
-                    No PDF imported yet
-                  </p>
-                  <p className="mt-2 text-xs text-zinc-600">
-                    Import a statement to verify entries
-                  </p>
-                </>
+                      ? `${formatInr(effectiveBudget.spendLimit)} limit`
+                      : "No budget limit set"}
+              </span>
+              {budgetProgress?.limitStr && (
+                <span className="tabular-nums text-xs text-zinc-400">
+                  of {formatInr(budgetProgress.limitStr)} / {budgetPeriodShort}
+                </span>
               )}
             </div>
-          </>
-        )}
+
+            <span
+              className={`font-meta tabular-nums ${
+                budgetProgress?.isOver
+                  ? "text-[#FF5C5C]"
+                  : (budgetProgress?.percentUsed ?? 0) >= 80
+                    ? "text-amber-300"
+                    : "text-zinc-300"
+              }`}
+            >
+              {budgetProgress?.percentUsed !== null &&
+              budgetProgress?.percentUsed !== undefined
+                ? `${budgetProgress.percentUsed.toFixed(1)}% used`
+                : summaryLoading
+                  ? "Syncing…"
+                  : "0.0% used"}
+            </span>
+          </div>
+
+          <div
+            className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-white/[0.06]"
+            role="progressbar"
+            aria-valuenow={
+              budgetProgress?.percentUsed !== null &&
+              budgetProgress?.percentUsed !== undefined
+                ? Math.round(budgetProgress.percentUsed)
+                : 0
+            }
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Budget used percentage"
+          >
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ${
+                budgetProgress?.isOver
+                  ? "bg-[#FF5C5C] shadow-[0_0_16px_rgba(255,92,92,0.4)]"
+                  : (budgetProgress?.percentUsed ?? 0) >= 80
+                    ? "bg-amber-400 shadow-[0_0_16px_rgba(251,191,36,0.3)]"
+                    : "bg-[#CCFF00] shadow-[0_0_16px_rgba(204,255,0,0.35)]"
+              }`}
+              style={{
+                width: `${
+                  budgetProgress?.percentUsed !== null &&
+                  budgetProgress?.percentUsed !== undefined
+                    ? budgetProgress.clampedBarWidth
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+        </div>
       </section>
 
       {/* Empty State CTA */}
       {isZeroExpenses && !analyticsLoading && (
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 py-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#121215] px-6 py-5">
           <div>
-            <h2 className="text-sm font-semibold text-[#09090B]">
+            <h2 className="text-sm font-semibold text-white">
               No expenses recorded for {periodLabel}
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-600">
-              Add your first entry using voice or manual input.
+            <p className="mt-0.5 text-xs text-zinc-400">
+              Speak a quick note or log an entry manually to start unpacking
+              your month.
             </p>
           </div>
           <button
             type="button"
             onClick={onQuickLog}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#065F46] px-3.5 py-2 text-xs font-medium text-white transition-colors duration-150 hover:bg-[#064E3B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46] focus-visible:ring-offset-2"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#CCFF00] px-4 py-2 text-xs font-semibold text-[#09090B] transition-colors duration-150 hover:bg-[#D9FF33] focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
-            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+            <Mic className="h-3.5 w-3.5 stroke-[2.25]" aria-hidden="true" />
             <span>Log First Expense</span>
           </button>
         </div>
       )}
 
-      {/* 2. Asymmetric Middle Section (7 / 5 split, vertical hairline) */}
-      <section className="grid grid-cols-1 border-b border-zinc-200 lg:grid-cols-12">
-        {/* Left (7 cols) — Category Breakdown Donut + Full-width Un-truncated List */}
-        <div className="py-7 lg:col-span-7 lg:pr-8">
-          <h2 className="text-sm font-semibold tracking-[-0.01em] text-[#09090B]">
-            Category Breakdown
-          </h2>
-          <p className="mt-0.5 text-xs text-zinc-600">
-            Distribution of gross spend in {periodLabel}
-          </p>
-
-          {analyticsLoading && !analytics ? (
-            <div className="mt-6 flex flex-col gap-6 sm:flex-row sm:items-center">
-              <div className="h-40 w-40 shrink-0 animate-pulse rounded-full border-[18px] border-zinc-100" />
-              <div className="flex-1 space-y-3">
-                {[1, 2, 3].map((row) => (
-                  <div
-                    key={row}
-                    className="h-5 w-full animate-pulse rounded bg-zinc-100"
-                  />
-                ))}
-              </div>
+      {/* 2. Middle Asymmetric Row (12-column grid: 7 cols Left, 5 cols Right) */}
+      <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Left (7 cols) — Where It Went (Category Breakdown) */}
+        <div className="rounded-3xl border border-white/[0.08] bg-[#121215] p-6 sm:p-7 lg:col-span-7">
+          <div className="flex items-baseline justify-between gap-3">
+            <div>
+              <h2 className="font-editorial text-2xl tracking-tight text-white">
+                Where it went
+              </h2>
+              <p className="mt-0.5 text-xs text-zinc-400">
+                Ranked gross spend across categories
+              </p>
             </div>
-          ) : categoryBreakdown.items.length === 0 ? (
-            <div className="mt-5 border-t border-zinc-100 py-8 text-xs text-zinc-500">
-              No category data yet. Logged expenses appear here automatically.
-            </div>
-          ) : (
-            <div className="mt-6 flex flex-col gap-6 sm:flex-row sm:items-center sm:gap-8">
-              {/* Donut Ring */}
-              <div className="relative h-44 w-44 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={categoryBreakdown.items}
-                      dataKey="value"
-                      nameKey="category"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={58}
-                      outerRadius={76}
-                      paddingAngle={1.5}
-                      strokeWidth={0}
-                      isAnimationActive={false}
-                    >
-                      {categoryBreakdown.items.map((entry) => (
-                        <Cell key={entry.category} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip content={<DonutTooltip />} />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-                  <span className="text-[10px] font-medium text-zinc-500">
-                    Total
-                  </span>
-                  <span className="tabular-nums mt-0.5 text-xs font-semibold tracking-[-0.015em] text-[#09090B]">
-                    {formatInr(analytics?.gross_spend)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Crisp Ledger Breakdown List (ample width so names never truncate awkwardly) */}
-              <ul className="min-w-0 flex-1 divide-y divide-zinc-100">
-                {categoryBreakdown.items.map((item) => (
-                  <li
-                    key={item.category}
-                    className="flex items-center justify-between gap-4 py-2.5 first:pt-0 last:pb-0"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: item.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="break-words text-[13px] font-medium text-[#09090B]">
-                        {item.category}
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-baseline gap-3">
-                      <span className="tabular-nums text-xs text-zinc-500">
-                        {item.share.toFixed(1)}%
-                      </span>
-                      <span className="tabular-nums min-w-[5.25rem] text-right text-[13px] font-semibold text-[#09090B]">
-                        {formatInr(item.rawTotal)}
-                      </span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-
-        {/* Right (5 cols) — Minimal Payment Mode Bar & Ledger */}
-        <div className="border-t border-zinc-200 py-7 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-8">
-          <h2 className="text-sm font-semibold tracking-[-0.01em] text-[#09090B]">
-            Payment Modes
-          </h2>
-          <p className="mt-0.5 text-xs text-zinc-600">
-            Breakdown by how you paid
-          </p>
+            <span className="font-meta text-zinc-400">{periodLabel}</span>
+          </div>
 
           {analyticsLoading && !analytics ? (
             <div className="mt-6 space-y-4">
-              <div className="h-2 w-full animate-pulse rounded-full bg-zinc-100" />
+              {[1, 2, 3, 4].map((row) => (
+                <div key={row} className="animate-pulse space-y-2">
+                  <div className="flex justify-between">
+                    <div className="h-3.5 w-32 rounded bg-white/[0.06]" />
+                    <div className="h-3.5 w-20 rounded bg-white/[0.06]" />
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-white/[0.05]" />
+                </div>
+              ))}
+            </div>
+          ) : categoryBreakdown.items.length === 0 ? (
+            <div className="mt-6 border-t border-white/[0.06] py-8 text-xs text-zinc-400">
+              No category data yet. Logged expenses appear here automatically.
+            </div>
+          ) : (
+            <ul className="mt-6 space-y-4">
+              {categoryBreakdown.items.map((item) => (
+                <li key={item.category} className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span className="min-w-0 break-words text-sm font-medium text-zinc-100">
+                      {item.category}
+                    </span>
+                    <div className="flex shrink-0 items-baseline gap-3">
+                      <span className="font-meta tabular-nums text-zinc-400">
+                        {item.share.toFixed(1)}%
+                      </span>
+                      <span className="tabular-nums min-w-[5.75rem] text-right text-sm font-semibold tracking-tight text-white">
+                        {formatInr(item.rawTotal)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ${item.barClass}`}
+                      style={{ width: `${item.relativeWidth}%` }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {/* Right (5 cols) — How You Paid (Payment Modes) */}
+        <div className="flex flex-col rounded-3xl border border-white/[0.08] bg-[#121215] p-6 sm:p-7 lg:col-span-5">
+          <div>
+            <h2 className="font-editorial text-2xl tracking-tight text-white">
+              How you paid
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              Split across UPI, cash, and other modes
+            </p>
+          </div>
+
+          {analyticsLoading && !analytics ? (
+            <div className="mt-6 space-y-5">
+              <div className="h-2 w-full animate-pulse rounded-full bg-white/[0.06]" />
               <div className="space-y-3">
                 {[1, 2, 3].map((row) => (
                   <div
                     key={row}
-                    className="h-5 w-full animate-pulse rounded bg-zinc-100"
+                    className="h-10 w-full animate-pulse rounded-xl bg-white/[0.05]"
                   />
                 ))}
               </div>
             </div>
           ) : paymentSplit.total === 0 ? (
-            <div className="mt-5 border-t border-zinc-100 py-8 text-xs text-zinc-500">
-              No payment data yet. UPI, cash, and card entries appear here.
+            <div className="mt-6 border-t border-white/[0.06] py-8 text-xs text-zinc-400">
+              No payment data yet. UPI, cash, and other entries appear here.
             </div>
           ) : (
-            <div className="mt-6">
-              {/* Minimal Flat Segmented Bar */}
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-zinc-100">
-                {paymentSplit.upi > 0 && (
-                  <div
-                    className="h-full bg-[#065F46] transition-[width] duration-300"
-                    style={{
-                      width: `${(paymentSplit.upi / paymentSplit.total) * 100}%`,
-                    }}
-                    title={`UPI: ${formatInr(analytics?.upi_total)}`}
-                  />
-                )}
-                {paymentSplit.cash > 0 && (
-                  <div
-                    className="h-full bg-[#09090B] transition-[width] duration-300"
-                    style={{
-                      width: `${(paymentSplit.cash / paymentSplit.total) * 100}%`,
-                    }}
-                    title={`Cash: ${formatInr(analytics?.cash_total)}`}
-                  />
-                )}
-                {paymentSplit.unknown > 0 && (
-                  <div
-                    className="h-full bg-zinc-400 transition-[width] duration-300"
-                    style={{
-                      width: `${(paymentSplit.unknown / paymentSplit.total) * 100}%`,
-                    }}
-                    title={`Other: ${formatInr(analytics?.unknown_total)}`}
-                  />
-                )}
-              </div>
+            <div className="mt-6 flex flex-1 flex-col justify-between">
+              <div>
+                {/* Thin Segmented Lime / White / Zinc Progress Bar */}
+                <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-white/[0.06]">
+                  {paymentSplit.upi > 0 && (
+                    <div
+                      className="h-full rounded-full bg-[#CCFF00] transition-[width] duration-300"
+                      style={{
+                        width: `${(paymentSplit.upi / paymentSplit.total) * 100}%`,
+                      }}
+                      title={`UPI: ${formatInr(analytics?.upi_total)}`}
+                    />
+                  )}
+                  {paymentSplit.cash > 0 && (
+                    <div
+                      className="h-full rounded-full bg-white transition-[width] duration-300"
+                      style={{
+                        width: `${(paymentSplit.cash / paymentSplit.total) * 100}%`,
+                      }}
+                      title={`Cash: ${formatInr(analytics?.cash_total)}`}
+                    />
+                  )}
+                  {paymentSplit.unknown > 0 && (
+                    <div
+                      className="h-full rounded-full bg-zinc-500 transition-[width] duration-300"
+                      style={{
+                        width: `${(paymentSplit.unknown / paymentSplit.total) * 100}%`,
+                      }}
+                      title={`Other: ${formatInr(analytics?.unknown_total)}`}
+                    />
+                  )}
+                </div>
 
-              <ul className="mt-5 divide-y divide-zinc-100">
-                {[
-                  {
-                    label: "UPI",
-                    subtitle: "Bank & UPI transfers",
-                    raw: analytics?.upi_total ?? "0.00",
-                    num: paymentSplit.upi,
-                    swatch: "bg-[#065F46]",
-                  },
-                  {
-                    label: "Cash",
-                    subtitle: "Cash wallet",
-                    raw: analytics?.cash_total ?? "0.00",
-                    num: paymentSplit.cash,
-                    swatch: "bg-[#09090B]",
-                  },
-                  {
-                    label: "Unknown",
-                    subtitle: "Cards & other",
-                    raw: analytics?.unknown_total ?? "0.00",
-                    num: paymentSplit.unknown,
-                    swatch: "bg-zinc-400",
-                  },
-                ].map((mode) => {
-                  const pct =
-                    paymentSplit.total > 0
-                      ? (mode.num / paymentSplit.total) * 100
-                      : 0;
-                  return (
-                    <li
-                      key={mode.label}
-                      className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${mode.swatch}`}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-[13px] font-medium leading-tight text-[#09090B]">
-                            {mode.label}
+                {/* Stacked Minimal Breakdown */}
+                <ul className="mt-6 divide-y divide-white/[0.06]">
+                  {[
+                    {
+                      label: "UPI",
+                      subtitle: "Bank & UPI transfers",
+                      raw: analytics?.upi_total ?? "0.00",
+                      num: paymentSplit.upi,
+                      swatch: "bg-[#CCFF00]",
+                    },
+                    {
+                      label: "Cash",
+                      subtitle: "Cash wallet",
+                      raw: analytics?.cash_total ?? "0.00",
+                      num: paymentSplit.cash,
+                      swatch: "bg-white",
+                    },
+                    {
+                      label: "Other",
+                      subtitle: "Cards & unlabelled",
+                      raw: analytics?.unknown_total ?? "0.00",
+                      num: paymentSplit.unknown,
+                      swatch: "bg-zinc-500",
+                    },
+                  ].map((mode) => {
+                    const pct =
+                      paymentSplit.total > 0
+                        ? (mode.num / paymentSplit.total) * 100
+                        : 0;
+                    return (
+                      <li
+                        key={mode.label}
+                        className="flex items-center justify-between gap-3 py-3.5 first:pt-0 last:pb-0"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${mode.swatch}`}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium leading-tight text-zinc-100">
+                              {mode.label}
+                            </p>
+                            <p className="mt-0.5 text-xs text-zinc-400">
+                              {mode.subtitle}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="tabular-nums text-sm font-semibold leading-tight tracking-tight text-white">
+                            {formatInr(mode.raw)}
                           </p>
-                          <p className="text-[11px] text-zinc-500">
-                            {mode.subtitle}
+                          <p className="font-meta tabular-nums mt-1 text-zinc-400">
+                            {pct.toFixed(1)}%
                           </p>
                         </div>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <p className="tabular-nums text-[13px] font-semibold leading-tight text-[#09090B]">
-                          {formatInr(mode.raw)}
-                        </p>
-                        <p className="tabular-nums text-[11px] text-zinc-500">
-                          {pct.toFixed(1)}%
-                        </p>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             </div>
           )}
         </div>
       </section>
 
-      {/* 3. AI Period Review (Flat Hairline-Divided Section) */}
-      <section className="py-7" aria-label="AI Period Review">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4">
+      {/* 3. Bottom Editorial Digest — AI Period Review */}
+      <section
+        aria-label="AI Period Review"
+        className="overflow-hidden rounded-3xl border border-white/[0.08] bg-[#121215]"
+      >
+        {/* Digest Header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] px-6 py-5 sm:px-7">
           <div>
-            <h2 className="text-sm font-semibold tracking-[-0.01em] text-[#09090B]">
-              AI Period Review
+            <h2 className="font-editorial text-2xl tracking-tight text-white">
+              Period digest
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-600">
-              Powered by Sarvam-105B • Grounded in your ledger
+            <p className="font-meta mt-1 text-zinc-400">
+              Sarvam-105B • Grounded in your ledger
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
             {chatSummary && !summaryLoading && (
-              <p className="text-xs text-zinc-600">
-                Budget Variance{" "}
+              <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#18181B] px-3 py-1.5">
+                <span className="font-meta text-zinc-400">Variance</span>
                 <span
-                  className={`tabular-nums ml-1 font-semibold ${
+                  className={`tabular-nums text-xs font-semibold tracking-tight ${
                     decimalToNumber(chatSummary.budget_variance) < 0
-                      ? "text-rose-700"
-                      : "text-[#065F46]"
+                      ? "text-[#FF5C5C]"
+                      : "text-zinc-100"
                   }`}
                 >
                   {decimalToNumber(chatSummary.budget_variance) > 0 ? "+" : ""}
                   {formatInr(chatSummary.budget_variance)}
                 </span>
-              </p>
+              </div>
             )}
 
+            {/* Week | Month Pill Toggle */}
             <div
-              className="inline-flex rounded-md border border-zinc-200 bg-[#FAFAFA] p-0.5"
+              className="inline-flex rounded-full border border-white/[0.08] bg-[#18181B] p-0.5"
               role="group"
               aria-label="Review period"
             >
@@ -962,10 +950,10 @@ export function Dashboard({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setReviewPeriod(period)}
-                    className={`rounded px-2.5 py-1 text-xs font-medium capitalize transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46] ${
+                    className={`rounded-full px-3.5 py-1 text-xs font-medium capitalize transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] ${
                       active
-                        ? "bg-white text-[#09090B] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                        : "text-zinc-600 hover:text-[#09090B]"
+                        ? "bg-white text-[#09090B]"
+                        : "text-zinc-400 hover:text-white"
                     }`}
                   >
                     {period}
@@ -976,24 +964,27 @@ export function Dashboard({
           </div>
         </div>
 
-        <div className="border-t border-zinc-200">
+        {/* Digest Body */}
+        <div className="px-6 sm:px-7">
           {summaryLoading ? (
-            <div className="space-y-3 py-5" aria-live="polite">
-              <p className="flex items-center gap-2 text-xs text-zinc-600">
+            <div className="space-y-4 py-6" aria-live="polite">
+              <p className="flex items-center gap-2 text-xs text-zinc-400">
                 <RefreshCw
-                  className="h-3.5 w-3.5 animate-spin text-[#065F46]"
+                  className="h-3.5 w-3.5 animate-spin text-zinc-300"
                   aria-hidden="true"
                 />
-                Generating {reviewPeriod}ly review…
+                Unpacking your {reviewPeriod}ly digest…
               </p>
-              <div className="h-4 w-full animate-pulse rounded bg-zinc-100" />
-              <div className="h-4 w-5/6 animate-pulse rounded bg-zinc-100" />
-              <div className="h-4 w-2/3 animate-pulse rounded bg-zinc-100" />
+              <div className="space-y-3">
+                <div className="h-4 w-full animate-pulse rounded bg-white/[0.06]" />
+                <div className="h-4 w-5/6 animate-pulse rounded bg-white/[0.06]" />
+                <div className="h-4 w-2/3 animate-pulse rounded bg-white/[0.06]" />
+              </div>
             </div>
           ) : summaryError ? (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 py-4 text-xs text-rose-700"
+              className="flex flex-wrap items-center justify-between gap-3 py-5 text-xs text-[#FF5C5C]"
             >
               <div className="flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1002,7 +993,7 @@ export function Dashboard({
               <button
                 type="button"
                 onClick={() => setManualRefreshTick((n) => n + 1)}
-                className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 font-medium text-[#09090B] transition-colors duration-150 hover:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]"
+                className="rounded-full border border-white/15 bg-[#18181B] px-3 py-1 font-medium text-white transition-colors duration-150 hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
               >
                 Retry
               </button>
@@ -1010,39 +1001,44 @@ export function Dashboard({
           ) : chatSummary ? (
             <div>
               {parsedReviewSections ? (
-                <dl className="divide-y divide-zinc-200">
+                <dl className="divide-y divide-white/[0.06]">
                   {parsedReviewSections.map((section) => {
                     const meta =
                       section.key === "on_track"
                         ? {
                             icon: CheckCircle2,
-                            color: "text-[#065F46]",
+                            iconColor: "text-emerald-400",
+                            labelColor: "text-zinc-200",
                           }
                         : section.key === "watch_out"
                           ? {
                               icon: AlertTriangle,
-                              color: "text-amber-700",
+                              iconColor: "text-[#FF5C5C]",
+                              labelColor: "text-zinc-200",
                             }
                           : {
-                              icon: ArrowRight,
-                              color: "text-[#09090B]",
+                              icon: ArrowUpRight,
+                              iconColor: "text-white",
+                              labelColor: "text-zinc-200",
                             };
                     const Icon = meta.icon;
                     return (
                       <div
                         key={section.key}
-                        className="grid grid-cols-1 gap-1.5 py-4 sm:grid-cols-12 sm:items-baseline sm:gap-4"
+                        className="grid grid-cols-1 gap-2 py-5 sm:grid-cols-12 sm:items-baseline sm:gap-6"
                       >
-                        <dt
-                          className={`flex items-center gap-2 text-xs font-semibold sm:col-span-3 ${meta.color}`}
-                        >
+                        <dt className="flex items-center gap-2.5 sm:col-span-3">
                           <Icon
-                            className="h-3.5 w-3.5 shrink-0"
+                            className={`h-4 w-4 shrink-0 ${meta.iconColor}`}
                             aria-hidden="true"
                           />
-                          <span>{section.label}</span>
+                          <span
+                            className={`text-xs font-semibold tracking-tight ${meta.labelColor}`}
+                          >
+                            {section.label}
+                          </span>
                         </dt>
-                        <dd className="max-w-[72ch] text-sm leading-relaxed text-[#09090B] sm:col-span-9">
+                        <dd className="max-w-[70ch] text-sm leading-relaxed text-zinc-300 sm:col-span-9">
                           {section.text}
                         </dd>
                       </div>
@@ -1050,27 +1046,27 @@ export function Dashboard({
                   })}
                 </dl>
               ) : (
-                <p className="max-w-[75ch] whitespace-pre-line py-4 text-sm leading-relaxed text-[#09090B]">
+                <p className="max-w-[75ch] whitespace-pre-line py-5 text-sm leading-relaxed text-zinc-300">
                   {chatSummary.review}
                 </p>
               )}
 
-              {/* Subtle Inline Top Expenses & Pending Draft Count */}
+              {/* Subtle Top Expenses & Pending Drafts Footer */}
               {(chatSummary.top_expenses.length > 0 ||
                 chatSummary.pending_drafts > 0) && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-3.5 text-xs text-zinc-600">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] py-4 text-xs text-zinc-400">
                   {chatSummary.top_expenses.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                      <span className="text-zinc-500">Top expenses:</span>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                      <span className="font-meta text-zinc-400">Top spend</span>
                       {chatSummary.top_expenses.slice(0, 3).map((item) => (
                         <span
                           key={item.id}
                           className="inline-flex items-baseline gap-1.5"
                         >
-                          <span className="max-w-44 truncate font-medium text-[#09090B]">
+                          <span className="max-w-44 truncate font-medium text-zinc-200">
                             {item.description || "Untitled"}
                           </span>
-                          <span className="tabular-nums text-zinc-600">
+                          <span className="tabular-nums text-zinc-400">
                             {formatInr(item.amount)}
                           </span>
                         </span>
@@ -1080,7 +1076,7 @@ export function Dashboard({
                     <span />
                   )}
                   {chatSummary.pending_drafts > 0 && (
-                    <span className="tabular-nums text-xs text-zinc-600">
+                    <span className="font-meta tabular-nums text-amber-300">
                       {chatSummary.pending_drafts} pending{" "}
                       {chatSummary.pending_drafts === 1 ? "draft" : "drafts"}
                     </span>

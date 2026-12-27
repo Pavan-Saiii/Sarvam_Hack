@@ -90,6 +90,10 @@ export default function App() {
     });
   }, []);
 
+  const handleRefresh = useCallback(() => {
+    setRefreshKey((k) => k + 1);
+  }, []);
+
   const displayBudget: DisplayBudget | null = budget
     ? { period: budget.period, spendLimit: budget.spend_limit }
     : inferredBudget;
@@ -101,21 +105,25 @@ export default function App() {
       displayBudget={displayBudget}
       onEditBudget={() => setBudgetModalOpen(true)}
       onQuickLog={() => setQuickLogOpen(true)}
+      onRefresh={handleRefresh}
     >
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="mb-5 flex items-center justify-between gap-3 border-l-2 border-l-[#065F46] bg-[#FAFAFA] px-3.5 py-2.5 text-sm font-medium text-[#09090B]"
+          className="mb-5 flex items-center justify-between gap-3 rounded-full border border-emerald-400/25 bg-[#121215] px-4 py-2.5 text-xs font-medium text-zinc-100"
         >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#065F46]" aria-hidden="true" />
+            <CheckCircle2
+              className="h-4 w-4 shrink-0 text-emerald-400"
+              aria-hidden="true"
+            />
             <span>{toast}</span>
           </div>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="rounded p-1 text-zinc-500 transition-colors duration-150 hover:bg-zinc-200/60 hover:text-[#09090B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]"
+            className="rounded-full p-1 text-zinc-400 transition-colors duration-150 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
             aria-label="Dismiss notification"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />

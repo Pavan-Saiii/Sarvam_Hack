@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { X, Loader2, AlertCircle, Target } from "lucide-react";
+import { AlertCircle, Loader2, Target, X } from "lucide-react";
 import {
   ApiError,
   updateBudgetSettings,
@@ -86,7 +86,7 @@ export function BudgetModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="budget-modal-title"
@@ -94,52 +94,51 @@ export function BudgetModal({
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="overscroll-contain-modal w-full max-w-md rounded-lg border border-zinc-200 bg-white shadow-lg">
-        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
-              <Target className="h-4 w-4" />
+      <div className="overscroll-contain-modal w-full max-w-md rounded-3xl border border-white/10 bg-[#121215]">
+        <div className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#18181B] text-zinc-200">
+              <Target className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
               <h2
                 id="budget-modal-title"
-                className="text-base font-semibold text-slate-900"
+                className="font-editorial text-xl tracking-tight text-white"
               >
-                Edit Budget
+                Edit budget
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-zinc-400">
                 Updates proactive nudges and period variance
               </p>
             </div>
           </div>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={submitting}
-              className="rounded-md p-1.5 text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-[#09090B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]"
-              aria-label="Close budget modal"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            className="rounded-full p-1.5 text-zinc-400 transition-colors duration-150 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
+            aria-label="Close budget modal"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5 px-6 py-5">
           <div>
-            <label className="block text-xs font-medium text-slate-700">
-              Budget period
-            </label>
-            <div className="mt-2 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+            <span className="font-meta block text-zinc-400">Budget period</span>
+            <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-full border border-white/[0.08] bg-[#18181B] p-1">
               {(["week", "month"] as const).map((option) => {
                 const active = period === option;
                 return (
                   <button
                     key={option}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setPeriod(option)}
-                    className={`rounded-lg px-3 py-2 text-sm font-medium capitalize transition-colors ${
+                    className={`rounded-full px-3 py-2 text-xs font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] ${
                       active
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-600 hover:text-slate-900"
+                        ? "bg-white text-[#09090B]"
+                        : "text-zinc-400 hover:text-white"
                     }`}
                   >
                     {option === "week" ? "Weekly (7 days)" : "Monthly (IST)"}
@@ -152,12 +151,12 @@ export function BudgetModal({
           <div>
             <label
               htmlFor="budget-spend-limit"
-              className="block text-xs font-medium text-slate-700"
+              className="font-meta block text-zinc-400"
             >
               Spend limit (INR)
             </label>
             <div className="relative mt-2">
-              <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-sm font-medium text-slate-500">
+              <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-sm font-medium text-zinc-400">
                 ₹
               </span>
               <input
@@ -169,14 +168,14 @@ export function BudgetModal({
                 spellCheck={false}
                 value={spendLimit}
                 onChange={(e) => setSpendLimit(e.target.value)}
-                placeholder="5000.00…"
-                className="tabular-nums w-full rounded-md border border-zinc-200 bg-white py-2 pl-8 pr-4 text-sm text-[#09090B] placeholder:text-zinc-400 focus:border-[#065F46] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46]/25"
+                placeholder="5000.00"
+                className="tabular-nums w-full rounded-xl border border-white/10 bg-[#18181B] py-2.5 pl-8 pr-4 text-sm text-white placeholder:text-zinc-500 focus:border-[#CCFF00]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]/30"
               />
             </div>
             {(currentBudget || fallbackBudget) && (
-              <p className="mt-1.5 text-xs text-zinc-600">
+              <p className="mt-2 text-xs text-zinc-400">
                 Current limit:{" "}
-                <span className="tabular-nums font-medium text-[#09090B]">
+                <span className="tabular-nums font-medium text-zinc-200">
                   {formatInr(activeLimit)}
                 </span>{" "}
                 / {activePeriod}
@@ -185,8 +184,11 @@ export function BudgetModal({
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-[#FF5C5C]/30 bg-[#FF5C5C]/[0.08] px-3.5 py-2.5 text-xs text-[#FF5C5C]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
@@ -196,17 +198,17 @@ export function BudgetModal({
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              className="rounded-full border border-white/10 bg-[#18181B] px-4 py-2 text-xs font-medium text-zinc-300 transition-colors duration-150 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-2 rounded-md bg-[#065F46] px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-[#064E3B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#065F46] focus-visible:ring-offset-2 disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-full bg-[#CCFF00] px-5 py-2 text-xs font-semibold text-[#09090B] transition-colors duration-150 hover:bg-[#D9FF33] focus:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-60"
             >
               {submitting && (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               )}
               {submitting ? "Saving…" : "Save Budget"}
             </button>

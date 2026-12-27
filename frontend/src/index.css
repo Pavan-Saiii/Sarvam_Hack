@@ -2,18 +2,26 @@
 
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --color-accent: #065f46;
-  --color-accent-hover: #064e3b;
+  --font-serif: "Instrument Serif", Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-obsidian: #09090b;
+  --color-surface: #121215;
+  --color-surface-elevated: #18181b;
+  --color-accent: #ccff00;
+  --color-accent-hover: #d9ff33;
+  --color-coral: #ff5c5c;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #ffffff;
-    color: #09090b;
+    background-color: #09090b;
+    color: #f4f4f5;
+    color-scheme: dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    -webkit-tap-highlight-color: rgba(6, 95, 70, 0.12);
+    -webkit-tap-highlight-color: rgba(204, 255, 0, 0.14);
   }
 
   @media (pointer: fine) {
@@ -59,6 +67,17 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
 .overscroll-contain-modal {
