@@ -6,3 +6,6 @@ DECISIONS.md
 __pycache__/
 *.py[cod]
 PLAN.md
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
