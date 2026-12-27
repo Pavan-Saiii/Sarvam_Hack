@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
-  FileSpreadsheet,
   ListOrdered,
   Sparkles,
   X,
@@ -13,6 +12,7 @@ import { QuickLogModal } from "./components/QuickLogModal";
 import type { BudgetSettings, ExpenseResponse } from "./lib/api";
 import { formatInr } from "./lib/format";
 import { Dashboard } from "./pages/Dashboard";
+import { ImportReconcile } from "./pages/ImportReconcile";
 
 const BUDGET_STORAGE_KEY = "lekha_budget_settings_v1";
 
@@ -94,6 +94,13 @@ export default function App() {
     setRefreshKey((k) => k + 1);
   }, []);
 
+  const handleDataChanged = useCallback((toastMessage?: string) => {
+    setRefreshKey((k) => k + 1);
+    if (toastMessage) {
+      setToast(toastMessage);
+    }
+  }, []);
+
   const displayBudget: DisplayBudget | null = budget
     ? { period: budget.period, spendLimit: budget.spend_limit }
     : inferredBudget;
@@ -156,17 +163,9 @@ export default function App() {
       )}
 
       {activeTab === "import" && (
-        <PlaceholderPage
-          title="Import & Reconcile"
-          phaseLabel="Phase 2"
-          description="Upload PhonePe or bank PDF statements and resolve ambiguous matches in a single review queue."
-          icon={FileSpreadsheet}
-          highlights={[
-            "Drag-and-drop statement upload with automatic debit checks",
-            "Smart matching of bank entries against your voice drafts",
-            "One-click Merge or Keep Both resolution for flagged items",
-          ]}
-          onQuickLog={() => setQuickLogOpen(true)}
+        <ImportReconcile
+          refreshKey={refreshKey}
+          onDataChanged={handleDataChanged}
         />
       )}
 

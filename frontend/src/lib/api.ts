@@ -292,3 +292,66 @@ export function createExpensesFromVoice(
     body: formData,
   });
 }
+
+// --- Phase 2: Imports & Reconciliation Schemas (app/services/pdf_ingestion.py, app/api/routes/review.py) ---
+
+export interface PdfIngestionSummary {
+  total_rows: number;
+  inserted: number;
+  merged: number;
+  skipped: number;
+  needs_review: number;
+  ignored: number;
+  skipped_malformed_rows: number;
+  parsed_debit_total: string;
+  statement_total_debits: string | null;
+  checksum_passed: boolean;
+  discrepancy: string;
+  needs_review_ids: string[];
+}
+
+export interface ReviewItemResponse {
+  expense: ExpenseResponse;
+  candidates: ExpenseResponse[];
+}
+
+export type ReviewResolveAction = "merge" | "keep_both";
+
+export interface ReviewResolveRequest {
+  action: ReviewResolveAction;
+  target_draft_id?: string | null;
+}
+
+export interface ReviewResolveResponse {
+  action: ReviewResolveAction;
+  resolved_expense: ExpenseResponse;
+  merged_or_deleted_id: string | null;
+  verified_ids: string[];
+}
+
+// --- Phase 2 Endpoint Helpers ---
+
+export function importPdfStatement(file: File): Promise<PdfIngestionSummary> {
+  const formData = new FormData();
+  formData.append("file", file, file.name);
+  return request<PdfIngestionSummary>("/imports/pdf", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+export function getReviewQueue(
+  signal?: AbortSignal,
+): Promise<ReviewItemResponse[]> {
+  return request<ReviewItemResponse[]>("/review", { signal });
+}
+
+export function resolveReviewItem(
+  expenseId: string,
+  payload: ReviewResolveRequest,
+): Promise<ReviewResolveResponse> {
+  return request<ReviewResolveResponse>(`/review/${expenseId}/resolve`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
