@@ -6,6 +6,7 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -45,11 +46,13 @@ const PIPELINE_STEPS = [
 interface ImportReconcileProps {
   refreshKey: number;
   onDataChanged: (toastMessage?: string) => void;
+  onErrorToast?: (message: string) => void;
 }
 
 export function ImportReconcile({
   refreshKey,
   onDataChanged,
+  onErrorToast,
 }: ImportReconcileProps) {
   // PDF upload & processing state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -122,17 +125,18 @@ export function ImportReconcile({
       });
     } catch (err) {
       if (signal?.aborted) return;
-      setQueueError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : "Unable to load review queue. Ensure the API server is running and retry.",
-      );
+          : "Unable to load review queue. Ensure the API server is running and retry.";
+      setQueueError(msg);
+      onErrorToast?.(msg);
     } finally {
       if (!signal?.aborted) {
         setQueueLoading(false);
       }
     }
-  }, []);
+  }, [onErrorToast]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -173,17 +177,18 @@ export function ImportReconcile({
           `Imported ${file.name}: ${summary.inserted} inserted, ${summary.merged} merged`,
         );
       } catch (err) {
-        setUploadError(
+        const msg =
           err instanceof ApiError
             ? err.message
-            : "Failed to import PDF statement. Please try again.",
-        );
+            : "Failed to import PDF statement. Please try again.";
+        setUploadError(msg);
+        onErrorToast?.(msg);
       } finally {
         setUploading(false);
         setUploadingFile(null);
       }
     },
-    [onDataChanged],
+    [onDataChanged, onErrorToast],
   );
 
   function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
@@ -270,13 +275,15 @@ export function ImportReconcile({
           : `Verified ${formatInr(item.expense.amount)} as separate entry`,
       );
     } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : "Could not resolve review item. Please try again.";
       setResolveErrors((prev) => ({
         ...prev,
-        [reviewId]:
-          err instanceof ApiError
-            ? err.message
-            : "Could not resolve review item. Please try again.",
+        [reviewId]: msg,
       }));
+      onErrorToast?.(msg);
     } finally {
       setResolvingByReviewId((prev) => {
         const next = { ...prev };
@@ -340,7 +347,20 @@ export function ImportReconcile({
               </div>
             </div>
 
-            <ol className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {/* Subtle animated shimmer progress rail */}
+            <div className="mt-5 h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
+              <motion.div
+                className="progress-shimmer h-full rounded-full"
+                initial={{ width: "18%" }}
+                animate={{
+                  width:
+                    activeStep === 0 ? "30%" : activeStep === 1 ? "68%" : "92%",
+                }}
+                transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+              />
+            </div>
+
+            <ol className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
               {PIPELINE_STEPS.map((step) => {
                 const isDone = activeStep > step.id;
                 const isCurrent = activeStep === step.id;
@@ -644,17 +664,17 @@ export function ImportReconcile({
             {[1, 2].map((skeleton) => (
               <div
                 key={skeleton}
-                className="animate-pulse rounded-3xl border border-white/[0.08] bg-[#121215] p-6"
+                className="rounded-3xl border border-white/[0.08] bg-[#121215] p-6"
               >
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                   <div className="space-y-3">
-                    <div className="h-3 w-28 rounded bg-white/[0.06]" />
-                    <div className="h-8 w-36 rounded bg-white/[0.06]" />
-                    <div className="h-4 w-48 rounded bg-white/[0.05]" />
+                    <div className="skeleton-obsidian h-3 w-28 rounded" />
+                    <div className="skeleton-obsidian h-8 w-36 rounded-lg" />
+                    <div className="skeleton-obsidian h-4 w-48 rounded" />
                   </div>
                   <div className="space-y-3">
-                    <div className="h-3 w-28 rounded bg-white/[0.06]" />
-                    <div className="h-16 w-full rounded-2xl bg-white/[0.05]" />
+                    <div className="skeleton-obsidian h-3 w-28 rounded" />
+                    <div className="skeleton-obsidian h-16 w-full rounded-2xl" />
                   </div>
                 </div>
               </div>
@@ -675,8 +695,9 @@ export function ImportReconcile({
             </p>
           </div>
         ) : (
-          /* Side-by-Side Comparison Cards */
+          /* Side-by-Side Comparison Cards with smooth exit & layout shift */
           <div className="space-y-4">
+            <AnimatePresence initial={false} mode="popLayout">
             {reviewItems.map((item) => {
               const reviewId = item.expense.id;
               const selectedDraftId = selectedDraftByReviewId[reviewId] ?? null;
@@ -685,8 +706,17 @@ export function ImportReconcile({
               const itemError = resolveErrors[reviewId];
 
               return (
-                <article
+                <motion.article
                   key={reviewId}
+                  layout
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, x: -24, scale: 0.98 }}
+                  transition={{
+                    type: "spring",
+                    stiffness: 380,
+                    damping: 32,
+                  }}
                   className="overflow-hidden rounded-3xl border border-white/[0.08] bg-[#121215]"
                 >
                   <div className="grid grid-cols-1 divide-y divide-white/[0.06] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
@@ -903,9 +933,10 @@ export function ImportReconcile({
                       </button>
                     </div>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
+            </AnimatePresence>
           </div>
         )}
       </section>

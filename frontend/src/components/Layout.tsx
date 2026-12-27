@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   FileSpreadsheet,
   LayoutGrid,
@@ -24,6 +25,7 @@ interface LayoutProps {
   onEditBudget: () => void;
   onQuickLog: () => void;
   onRefresh?: () => void;
+  isRecordingVoice?: boolean;
   children: ReactNode;
 }
 
@@ -61,6 +63,7 @@ export function Layout({
   onEditBudget,
   onQuickLog,
   onRefresh,
+  isRecordingVoice = false,
   children,
 }: LayoutProps) {
   const periodShort = displayBudget?.period === "month" ? "mo" : "wk";
@@ -80,8 +83,10 @@ export function Layout({
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           {/* Left: Wordmark + Local & Private indicator */}
           <div className="flex min-w-0 items-center gap-3.5">
-            <button
+            <motion.button
               type="button"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
               onClick={() => onTabChange("dashboard")}
               className="group flex items-baseline gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] focus-visible:ring-offset-2 focus-visible:ring-offset-[#09090B]"
             >
@@ -91,7 +96,7 @@ export function Layout({
               >
                 Lekha
               </span>
-            </button>
+            </motion.button>
 
             <span
               className="hidden h-3.5 w-px bg-white/[0.1] sm:inline-block"
@@ -109,8 +114,10 @@ export function Layout({
 
           {/* Right: Interactive Budget Pill + Subtle Refresh */}
           <div className="flex shrink-0 items-center gap-2">
-            <button
+            <motion.button
               type="button"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
               onClick={onEditBudget}
               className="inline-flex h-9 items-center gap-2 rounded-full border border-white/[0.08] bg-[#121215] px-3.5 text-xs font-medium text-zinc-200 transition-colors duration-150 hover:border-white/[0.16] hover:bg-[#18181B] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] focus-visible:ring-offset-2 focus-visible:ring-offset-[#09090B]"
               aria-label="Edit budget limit"
@@ -131,58 +138,82 @@ export function Layout({
                   <span className="text-zinc-400">Set limit</span>
                 )}
               </span>
-            </button>
+            </motion.button>
 
             {onRefresh && (
-              <button
+              <motion.button
                 type="button"
+                whileHover={{ scale: 1.04 }}
+                whileTap={{ scale: 0.94 }}
                 onClick={onRefresh}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-white/[0.08] bg-[#121215] text-zinc-400 transition-colors duration-150 hover:border-white/[0.16] hover:bg-[#18181B] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] focus-visible:ring-offset-2 focus-visible:ring-offset-[#09090B]"
                 aria-label="Refresh dashboard data"
                 title="Refresh"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              </motion.button>
             )}
           </div>
         </div>
       </header>
 
-      {/* Main Content — pb-28 ensures nothing is obscured by the Floating Bottom Dock */}
+      {/* Main Content with Smooth Page Transitions */}
       <div className="overflow-x-hidden pb-[calc(7rem+env(safe-area-inset-bottom))]">
         <main
           id="main-content"
           className="mx-auto max-w-5xl px-4 pt-6 sm:px-6 sm:pt-8 lg:px-8 lg:pt-10"
         >
-          {children}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {children}
+            </motion.div>
+          </AnimatePresence>
         </main>
       </div>
 
-      {/* Floating Bottom Dock */}
+      {/* Floating Bottom Dock with Sliding Pill Physics */}
       <nav
         aria-label="Primary navigation"
         className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-40 max-w-[calc(100vw-1.25rem)] -translate-x-1/2"
       >
-        <div className="flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900/80 p-1.5 backdrop-blur-xl">
+        <div className="flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900/80 p-1.5 backdrop-blur-xl shadow-2xl shadow-black/40">
           <div className="flex items-center gap-0.5 sm:gap-1">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
-                <button
+                <motion.button
                   key={item.id}
                   type="button"
+                  whileHover={{ scale: 1.03 }}
+                  whileTap={{ scale: 0.96 }}
                   onClick={() => onTabChange(item.id)}
                   aria-current={active ? "page" : undefined}
                   aria-label={item.label}
                   className={`relative flex items-center gap-2 rounded-full px-3 py-2 text-xs font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00] sm:px-4 ${
-                    active
-                      ? "bg-white/[0.08] text-white"
-                      : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
+                    active ? "text-white" : "text-zinc-400 hover:text-zinc-100"
                   }`}
                 >
+                  {active && (
+                    <motion.span
+                      layoutId="dock-active-pill"
+                      transition={{
+                        type: "spring",
+                        stiffness: 420,
+                        damping: 32,
+                      }}
+                      className="absolute inset-0 -z-10 rounded-full bg-white/[0.1] border border-white/[0.08]"
+                      aria-hidden="true"
+                    />
+                  )}
                   <Icon
-                    className={`h-4 w-4 shrink-0 ${
+                    className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
                       active ? "text-[#CCFF00]" : "text-zinc-400"
                     }`}
                     strokeWidth={active ? 2 : 1.75}
@@ -191,13 +222,7 @@ export function Layout({
                   <span className="hidden whitespace-nowrap sm:inline">
                     {item.label}
                   </span>
-                  {active && (
-                    <span
-                      className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#CCFF00] sm:hidden"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
+                </motion.button>
               );
             })}
           </div>
@@ -209,15 +234,34 @@ export function Layout({
           />
 
           {/* Tactile Electric Lime Voice Quick-Log CTA */}
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.96 }}
             onClick={onQuickLog}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#CCFF00] px-3.5 py-2 text-xs font-semibold tracking-tight text-[#09090B] transition-[background-color,transform] duration-150 hover:bg-[#D9FF33] focus:outline-none focus-visible:ring-2 focus-visible:ring-white active:scale-[0.97] sm:px-4"
+            className="relative inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#CCFF00] px-3.5 py-2 text-xs font-semibold tracking-tight text-[#09090B] transition-colors duration-150 hover:bg-[#D9FF33] focus:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-4"
             aria-label="Voice Quick Log"
           >
-            <Mic className="h-3.5 w-3.5 shrink-0 stroke-[2.25]" aria-hidden="true" />
+            <span className="relative flex h-3.5 w-3.5 items-center justify-center">
+              {isRecordingVoice && (
+                <motion.span
+                  aria-hidden="true"
+                  className="absolute -inset-1.5 rounded-full bg-[#CCFF00]"
+                  animate={{ scale: [1, 1.85], opacity: [0.65, 0] }}
+                  transition={{
+                    duration: 1.2,
+                    repeat: Infinity,
+                    ease: "easeOut",
+                  }}
+                />
+              )}
+              <Mic
+                className="relative h-3.5 w-3.5 shrink-0 stroke-[2.25]"
+                aria-hidden="true"
+              />
+            </span>
             <span className="whitespace-nowrap">Quick Log</span>
-          </button>
+          </motion.button>
         </div>
       </nav>
     </div>

@@ -5,6 +5,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   ChevronDown,
@@ -123,12 +124,14 @@ interface TransactionsProps {
   refreshKey: number;
   onOpenManualLog: () => void;
   onDataChanged: (toastMessage?: string) => void;
+  onErrorToast?: (message: string) => void;
 }
 
 export function Transactions({
   refreshKey,
   onOpenManualLog,
   onDataChanged,
+  onErrorToast,
 }: TransactionsProps) {
   const [expenses, setExpenses] = useState<ExpenseResponse[]>([]);
   const [loading, setLoading] = useState(true);
@@ -178,17 +181,18 @@ export function Transactions({
       }
     } catch (err) {
       if (signal?.aborted) return;
-      setError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : "Unable to load transactions. Ensure the API server is running.",
-      );
+          : "Unable to load transactions. Ensure the API server is running.";
+      setError(msg);
+      onErrorToast?.(msg);
     } finally {
       if (!signal?.aborted) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [onErrorToast]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -304,11 +308,12 @@ export function Transactions({
       setConfirmDeleteId(null);
       onDataChanged(`Removed ${formatInr(expense.amount)}`);
     } catch (err) {
-      setRowError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : "Failed to delete transaction. Please try again.",
-      );
+          : "Failed to delete transaction. Please try again.";
+      setRowError(msg);
+      onErrorToast?.(msg);
     } finally {
       setDeletingId(null);
     }
@@ -333,11 +338,12 @@ export function Transactions({
         `Linked ${formatInr(updated.amount)} payback to "${parent.description || "split bill"}"`,
       );
     } catch (err) {
-      setLinkError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : "Failed to link reimbursement. Please try again.",
-      );
+          : "Failed to link reimbursement. Please try again.";
+      setLinkError(msg);
+      onErrorToast?.(msg);
     } finally {
       setLinkingParentId(null);
     }
@@ -487,10 +493,13 @@ export function Transactions({
         {loading && expenses.length === 0 ? (
           <div className="divide-y divide-white/[0.06] px-6">
             {[1, 2, 3, 4, 5].map((n) => (
-              <div key={n} className="animate-pulse py-4">
+              <div key={n} className="py-4">
                 <div className="flex items-center justify-between gap-4">
-                  <div className="h-4 w-48 rounded bg-white/[0.06]" />
-                  <div className="h-4 w-24 rounded bg-white/[0.06]" />
+                  <div className="flex items-center gap-4">
+                    <div className="skeleton-obsidian h-3.5 w-20 rounded" />
+                    <div className="skeleton-obsidian h-4 w-44 rounded" />
+                  </div>
+                  <div className="skeleton-obsidian h-4 w-24 rounded" />
                 </div>
               </div>
             ))}
@@ -510,6 +519,7 @@ export function Transactions({
           </div>
         ) : (
           <ul className="divide-y divide-white/[0.06]">
+            <AnimatePresence initial={false}>
             {filteredExpenses.map((row) => {
               const statusMeta = getStatusMeta(row.status);
               const isPayback = PAYBACK_TYPES.has(row.transaction_type);
@@ -532,7 +542,15 @@ export function Transactions({
               const isDeleting = deletingId === row.id;
 
               return (
-                <li key={row.id} className="transition-colors hover:bg-white/[0.02]">
+                <motion.li
+                  key={row.id}
+                  layout
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, x: -12 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="transition-colors hover:bg-white/[0.02]"
+                >
                   <div className="grid grid-cols-1 gap-3 px-5 py-4 sm:px-6 md:grid-cols-12 md:items-center md:gap-4">
                     {/* IST Date */}
                     <div className="tabular-nums text-xs text-zinc-400 md:col-span-2">
@@ -695,50 +713,71 @@ export function Transactions({
                   </div>
 
                   {/* Expanded Linked Reimbursements */}
-                  {hasChildren && isExpanded && (
-                    <div className="border-t border-white/[0.05] bg-[#18181B]/50 px-6 py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[11px] text-zinc-400">
-                        <span className="font-meta">Linked paybacks</span>
-                        <span className="tabular-nums">
-                          Gross {formatInr(row.amount)} − Reimbursed{" "}
-                          {formatInr(paiseToDecimalString(reimbursedPaise))} ={" "}
-                          <span className="font-semibold text-white">
-                            Net {formatInr(paiseToDecimalString(netPersonalPaise))}
-                          </span>
-                        </span>
-                      </div>
-                      <ul className="divide-y divide-white/[0.05]">
-                        {linkedChildren.map((child) => (
-                          <li
-                            key={child.id}
-                            className="flex items-center justify-between gap-3 py-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-zinc-200">
-                                {child.description || "Reimbursement"}
-                              </p>
-                              <p className="tabular-nums text-[11px] text-zinc-400">
-                                {formatIstDateTime(child.occurred_at)} IST
-                              </p>
-                            </div>
-                            <span className="tabular-nums shrink-0 font-semibold text-emerald-300">
-                              +{formatInr(child.amount)}
+                  <AnimatePresence initial={false}>
+                    {hasChildren && isExpanded && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: "auto" }}
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                        className="overflow-hidden border-t border-white/[0.05] bg-[#18181B]/50"
+                      >
+                        <div className="px-6 py-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[11px] text-zinc-400">
+                            <span className="font-meta">Linked paybacks</span>
+                            <span className="tabular-nums">
+                              Gross {formatInr(row.amount)} − Reimbursed{" "}
+                              {formatInr(paiseToDecimalString(reimbursedPaise))}{" "}
+                              ={" "}
+                              <span className="font-semibold text-white">
+                                Net{" "}
+                                {formatInr(
+                                  paiseToDecimalString(netPersonalPaise),
+                                )}
+                              </span>
                             </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </li>
+                          </div>
+                          <ul className="divide-y divide-white/[0.05]">
+                            {linkedChildren.map((child) => (
+                              <li
+                                key={child.id}
+                                className="flex items-center justify-between gap-3 py-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate font-medium text-zinc-200">
+                                    {child.description || "Reimbursement"}
+                                  </p>
+                                  <p className="tabular-nums text-[11px] text-zinc-400">
+                                    {formatIstDateTime(child.occurred_at)} IST
+                                  </p>
+                                </div>
+                                <span className="tabular-nums shrink-0 font-semibold text-emerald-300">
+                                  +{formatInr(child.amount)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </motion.li>
               );
             })}
+            </AnimatePresence>
           </ul>
         )}
       </section>
 
       {/* Edit Expense Modal */}
+      <AnimatePresence>
       {editingExpense && (
-        <div
+        <motion.div
+          key="edit-expense-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
@@ -749,7 +788,13 @@ export function Transactions({
             }
           }}
         >
-          <div className="overscroll-contain-modal w-full max-w-md rounded-3xl border border-white/10 bg-[#121215]">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={{ type: "spring", stiffness: 420, damping: 32 }}
+            className="overscroll-contain-modal w-full max-w-md rounded-3xl border border-white/10 bg-[#121215]"
+          >
             <div className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4">
               <div>
                 <h2
@@ -913,13 +958,20 @@ export function Transactions({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Link to Split Bill Modal */}
+      <AnimatePresence>
       {linkingChild && (
-        <div
+        <motion.div
+          key="link-split-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
@@ -930,7 +982,13 @@ export function Transactions({
             }
           }}
         >
-          <div className="overscroll-contain-modal w-full max-w-md rounded-3xl border border-white/10 bg-[#121215]">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={{ type: "spring", stiffness: 420, damping: 32 }}
+            className="overscroll-contain-modal w-full max-w-md rounded-3xl border border-white/10 bg-[#121215]"
+          >
             <div className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4">
               <div className="min-w-0">
                 <h2
@@ -1023,9 +1081,10 @@ export function Transactions({
                 </p>
               )}
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }

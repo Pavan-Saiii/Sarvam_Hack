@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AnimatePresence,
+  motion,
+  useSpring,
+  useTransform,
+} from "motion/react";
+import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   Info,
   Mic,
-  RefreshCw,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -46,6 +51,43 @@ interface DashboardProps {
   budget: BudgetSettings | null;
   onInferredBudget: (inferred: DisplayBudget) => void;
   onQuickLog: () => void;
+  onErrorToast?: (message: string) => void;
+}
+
+const SECTION_CONTAINER_VARIANTS = {
+  hidden: { opacity: 0 },
+  visible: {
+    opacity: 1,
+    transition: {
+      staggerChildren: 0.06,
+    },
+  },
+};
+
+const SECTION_ITEM_VARIANTS = {
+  hidden: { opacity: 0, y: 12 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: {
+      duration: 0.32,
+      ease: [0.22, 1, 0.36, 1] as const,
+    },
+  },
+};
+
+function AnimatedInrValue({ value }: { value: string }) {
+  const numericTarget = decimalToNumber(value);
+  const spring = useSpring(0, { stiffness: 75, damping: 20, mass: 0.7 });
+  const display = useTransform(spring, (latest) =>
+    formatInr(latest.toFixed(2)),
+  );
+
+  useEffect(() => {
+    spring.set(numericTarget);
+  }, [spring, numericTarget]);
+
+  return <motion.span>{display}</motion.span>;
 }
 
 function getNudgeStyles(priority: number): {
@@ -218,6 +260,7 @@ export function Dashboard({
   budget,
   onInferredBudget,
   onQuickLog,
+  onErrorToast,
 }: DashboardProps) {
   // Core endpoints: analytics + nudges
   const [analytics, setAnalytics] = useState<AnalyticsSummaryResponse | null>(
@@ -258,11 +301,12 @@ export function Dashboard({
       setAnalytics(analyticsResult.value);
     } else {
       const err = analyticsResult.reason;
-      setAnalyticsError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : "Unable to load analytics summary. Ensure the API server is running and retry.",
-      );
+          : "Unable to load analytics summary. Ensure the API server is running and retry.";
+      setAnalyticsError(msg);
+      onErrorToast?.(msg);
     }
     setAnalyticsLoading(false);
 
@@ -276,7 +320,7 @@ export function Dashboard({
           : "Unable to load alerts. Retry to refresh.",
       );
     }
-  }, []);
+  }, [onErrorToast]);
 
   const fetchReviewSummary = useCallback(
     async (period: BudgetPeriod, signal: AbortSignal) => {
@@ -468,7 +512,12 @@ export function Dashboard({
   const budgetPeriodShort = effectiveBudget?.period === "month" ? "mo" : "wk";
 
   return (
-    <div className="space-y-5">
+    <motion.div
+      variants={SECTION_CONTAINER_VARIANTS}
+      initial="hidden"
+      animate="visible"
+      className="space-y-5"
+    >
       {/* Slim Dismissible Nudge Strip */}
       {(visibleNudges.length > 0 || nudgesError) && (
         <section
@@ -484,42 +533,56 @@ export function Dashboard({
               </span>
             </div>
           )}
-          {visibleNudges.map((nudge) => {
-            const style = getNudgeStyles(nudge.priority);
-            const Icon = style.icon;
-            return (
-              <div
-                key={`${nudge.type}:${nudge.message}`}
-                className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs sm:rounded-full ${style.container}`}
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Icon
-                    className={`h-3.5 w-3.5 shrink-0 ${style.iconColor}`}
-                    aria-hidden="true"
-                  />
-                  <p className="min-w-0 break-words leading-snug">
-                    <span className={`font-semibold ${style.labelColor}`}>
-                      {style.label}
-                    </span>
-                    <span className="mx-1.5 text-white/25" aria-hidden="true">
-                      /
-                    </span>
-                    <span className="text-zinc-200">
-                      {formatNudgeMessage(nudge.message)}
-                    </span>
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleDismissNudge(nudge)}
-                  className="shrink-0 rounded-full p-1 text-zinc-400 transition-colors duration-150 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
-                  aria-label={`Dismiss ${style.label} alert`}
+          <AnimatePresence initial={false}>
+            {visibleNudges.map((nudge) => {
+              const style = getNudgeStyles(nudge.priority);
+              const Icon = style.icon;
+              return (
+                <motion.div
+                  key={`${nudge.type}:${nudge.message}`}
+                  layout
+                  initial={{ opacity: 0, y: -6, height: 0 }}
+                  animate={{ opacity: 1, y: 0, height: "auto" }}
+                  exit={{ opacity: 0, x: 18, height: 0, marginTop: 0 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="overflow-hidden"
                 >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
+                  <div
+                    className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs sm:rounded-full ${style.container}`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Icon
+                        className={`h-3.5 w-3.5 shrink-0 ${style.iconColor}`}
+                        aria-hidden="true"
+                      />
+                      <p className="min-w-0 break-words leading-snug">
+                        <span className={`font-semibold ${style.labelColor}`}>
+                          {style.label}
+                        </span>
+                        <span
+                          className="mx-1.5 text-white/25"
+                          aria-hidden="true"
+                        >
+                          /
+                        </span>
+                        <span className="text-zinc-200">
+                          {formatNudgeMessage(nudge.message)}
+                        </span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDismissNudge(nudge)}
+                      className="shrink-0 rounded-full p-1 text-zinc-400 transition-colors duration-150 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#CCFF00]"
+                      aria-label={`Dismiss ${style.label} alert`}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </motion.div>
+              );
+            })}
+          </AnimatePresence>
         </section>
       )}
 
@@ -546,11 +609,22 @@ export function Dashboard({
         </div>
       )}
 
-      {/* 1. Hero Block — "The Monthly Vibe" */}
-      <section
+      {/* 1. Hero Block — "The Monthly Vibe" with Subtle Ambient Radial Glow */}
+      <motion.section
+        variants={SECTION_ITEM_VARIANTS}
         aria-label="Monthly overview"
-        className="rounded-3xl border border-white/[0.08] bg-[#121215] p-6 sm:p-8 lg:p-10"
+        className="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-[#121215] p-6 sm:p-8 lg:p-10"
       >
+        {/* Restrained ambient radial glow reflecting budget health */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full blur-3xl transition-colors duration-500 ${
+            budgetProgress?.isOver
+              ? "bg-[#FF5C5C]/[0.09]"
+              : "bg-[#CCFF00]/[0.06]"
+          }`}
+        />
+        <div className="relative">
         {/* Top Row: Editorial Serif Heading + Verified Through Mono Tag */}
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <h1 className="font-editorial text-4xl italic leading-none tracking-[-0.01em] text-white sm:text-5xl">
@@ -580,17 +654,21 @@ export function Dashboard({
 
         {/* Centerpiece: Massive Net Spend + Inline Sub-stats */}
         {analyticsLoading && !analytics ? (
-          <div className="mt-8 animate-pulse space-y-4">
-            <div className="h-3 w-24 rounded bg-white/[0.06]" />
-            <div className="h-14 w-64 rounded-xl bg-white/[0.06]" />
-            <div className="h-4 w-56 rounded bg-white/[0.06]" />
+          <div className="mt-8 space-y-4">
+            <div className="skeleton-obsidian h-3 w-24 rounded" />
+            <div className="skeleton-obsidian h-14 w-64 rounded-xl" />
+            <div className="skeleton-obsidian h-4 w-56 rounded" />
           </div>
         ) : (
           <div className="mt-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <p className="font-meta text-zinc-400">Net Spend</p>
               <p className="tabular-nums mt-2 text-5xl font-semibold leading-none tracking-tight text-white sm:text-6xl">
-                {analytics ? formatInr(analytics.net_spend) : "₹0.00"}
+                {analytics ? (
+                  <AnimatedInrValue value={analytics.net_spend} />
+                ) : (
+                  "₹0.00"
+                )}
               </p>
             </div>
 
@@ -671,15 +749,16 @@ export function Dashboard({
             aria-valuemax={100}
             aria-label="Budget used percentage"
           >
-            <div
-              className={`h-full rounded-full transition-[width] duration-300 ${
+            <motion.div
+              className={`h-full rounded-full ${
                 budgetProgress?.isOver
                   ? "bg-[#FF5C5C] shadow-[0_0_16px_rgba(255,92,92,0.4)]"
                   : (budgetProgress?.percentUsed ?? 0) >= 80
                     ? "bg-amber-400 shadow-[0_0_16px_rgba(251,191,36,0.3)]"
                     : "bg-[#CCFF00] shadow-[0_0_16px_rgba(204,255,0,0.35)]"
               }`}
-              style={{
+              initial={{ width: "0%" }}
+              animate={{
                 width: `${
                   budgetProgress?.percentUsed !== null &&
                   budgetProgress?.percentUsed !== undefined
@@ -687,10 +766,12 @@ export function Dashboard({
                     : 0
                 }%`,
               }}
+              transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
             />
           </div>
         </div>
-      </section>
+        </div>
+      </motion.section>
 
       {/* Empty State CTA */}
       {isZeroExpenses && !analyticsLoading && (
@@ -716,7 +797,10 @@ export function Dashboard({
       )}
 
       {/* 2. Middle Asymmetric Row (12-column grid: 7 cols Left, 5 cols Right) */}
-      <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+      <motion.section
+        variants={SECTION_ITEM_VARIANTS}
+        className="grid grid-cols-1 gap-5 lg:grid-cols-12"
+      >
         {/* Left (7 cols) — Where It Went (Category Breakdown) */}
         <div className="rounded-3xl border border-white/[0.08] bg-[#121215] p-6 sm:p-7 lg:col-span-7">
           <div className="flex items-baseline justify-between gap-3">
@@ -734,12 +818,12 @@ export function Dashboard({
           {analyticsLoading && !analytics ? (
             <div className="mt-6 space-y-4">
               {[1, 2, 3, 4].map((row) => (
-                <div key={row} className="animate-pulse space-y-2">
+                <div key={row} className="space-y-2">
                   <div className="flex justify-between">
-                    <div className="h-3.5 w-32 rounded bg-white/[0.06]" />
-                    <div className="h-3.5 w-20 rounded bg-white/[0.06]" />
+                    <div className="skeleton-obsidian h-3.5 w-32 rounded" />
+                    <div className="skeleton-obsidian h-3.5 w-20 rounded" />
                   </div>
-                  <div className="h-1.5 w-full rounded-full bg-white/[0.05]" />
+                  <div className="skeleton-obsidian h-1.5 w-full rounded-full" />
                 </div>
               ))}
             </div>
@@ -765,9 +849,11 @@ export function Dashboard({
                     </div>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
-                    <div
-                      className={`h-full rounded-full transition-[width] duration-300 ${item.barClass}`}
-                      style={{ width: `${item.relativeWidth}%` }}
+                    <motion.div
+                      className={`h-full rounded-full ${item.barClass}`}
+                      initial={{ width: "0%" }}
+                      animate={{ width: `${item.relativeWidth}%` }}
+                      transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
                     />
                   </div>
                 </li>
@@ -789,12 +875,12 @@ export function Dashboard({
 
           {analyticsLoading && !analytics ? (
             <div className="mt-6 space-y-5">
-              <div className="h-2 w-full animate-pulse rounded-full bg-white/[0.06]" />
+              <div className="skeleton-obsidian h-2 w-full rounded-full" />
               <div className="space-y-3">
                 {[1, 2, 3].map((row) => (
                   <div
                     key={row}
-                    className="h-10 w-full animate-pulse rounded-xl bg-white/[0.05]"
+                    className="skeleton-obsidian h-10 w-full rounded-xl"
                   />
                 ))}
               </div>
@@ -809,29 +895,35 @@ export function Dashboard({
                 {/* Thin Segmented Lime / White / Zinc Progress Bar */}
                 <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-white/[0.06]">
                   {paymentSplit.upi > 0 && (
-                    <div
-                      className="h-full rounded-full bg-[#CCFF00] transition-[width] duration-300"
-                      style={{
+                    <motion.div
+                      className="h-full rounded-full bg-[#CCFF00]"
+                      initial={{ width: "0%" }}
+                      animate={{
                         width: `${(paymentSplit.upi / paymentSplit.total) * 100}%`,
                       }}
+                      transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
                       title={`UPI: ${formatInr(analytics?.upi_total)}`}
                     />
                   )}
                   {paymentSplit.cash > 0 && (
-                    <div
-                      className="h-full rounded-full bg-white transition-[width] duration-300"
-                      style={{
+                    <motion.div
+                      className="h-full rounded-full bg-white"
+                      initial={{ width: "0%" }}
+                      animate={{
                         width: `${(paymentSplit.cash / paymentSplit.total) * 100}%`,
                       }}
+                      transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
                       title={`Cash: ${formatInr(analytics?.cash_total)}`}
                     />
                   )}
                   {paymentSplit.unknown > 0 && (
-                    <div
-                      className="h-full rounded-full bg-zinc-500 transition-[width] duration-300"
-                      style={{
+                    <motion.div
+                      className="h-full rounded-full bg-zinc-500"
+                      initial={{ width: "0%" }}
+                      animate={{
                         width: `${(paymentSplit.unknown / paymentSplit.total) * 100}%`,
                       }}
+                      transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
                       title={`Other: ${formatInr(analytics?.unknown_total)}`}
                     />
                   )}
@@ -901,10 +993,11 @@ export function Dashboard({
             </div>
           )}
         </div>
-      </section>
+      </motion.section>
 
       {/* 3. Bottom Editorial Digest — AI Period Review */}
-      <section
+      <motion.section
+        variants={SECTION_ITEM_VARIANTS}
         aria-label="AI Period Review"
         className="overflow-hidden rounded-3xl border border-white/[0.08] bg-[#121215]"
       >
@@ -968,17 +1061,16 @@ export function Dashboard({
         <div className="px-6 sm:px-7">
           {summaryLoading ? (
             <div className="space-y-4 py-6" aria-live="polite">
-              <p className="flex items-center gap-2 text-xs text-zinc-400">
-                <RefreshCw
-                  className="h-3.5 w-3.5 animate-spin text-zinc-300"
-                  aria-hidden="true"
-                />
-                Unpacking your {reviewPeriod}ly digest…
-              </p>
               <div className="space-y-3">
-                <div className="h-4 w-full animate-pulse rounded bg-white/[0.06]" />
-                <div className="h-4 w-5/6 animate-pulse rounded bg-white/[0.06]" />
-                <div className="h-4 w-2/3 animate-pulse rounded bg-white/[0.06]" />
+                {[1, 2, 3].map((row) => (
+                  <div
+                    key={row}
+                    className="grid grid-cols-1 gap-2 py-2 sm:grid-cols-12 sm:gap-6"
+                  >
+                    <div className="skeleton-obsidian h-4 w-24 rounded sm:col-span-3" />
+                    <div className="skeleton-obsidian h-4 w-full rounded sm:col-span-9" />
+                  </div>
+                ))}
               </div>
             </div>
           ) : summaryError ? (
@@ -1086,7 +1178,7 @@ export function Dashboard({
             </div>
           ) : null}
         </div>
-      </section>
-    </div>
+      </motion.section>
+    </motion.div>
   );
 }

@@ -83,3 +83,34 @@
 .overscroll-contain-modal {
   overscroll-behavior: contain;
 }
+
+@keyframes obsidian-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-obsidian {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.04) 25%,
+    rgba(255, 255, 255, 0.09) 50%,
+    rgba(255, 255, 255, 0.04) 75%
+  );
+  background-size: 200% 100%;
+  animation: obsidian-shimmer 1.8s ease-in-out infinite;
+}
+
+.progress-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(204, 255, 0, 0.12) 0%,
+    rgba(204, 255, 0, 0.7) 50%,
+    rgba(204, 255, 0, 0.12) 100%
+  );
+  background-size: 200% 100%;
+  animation: obsidian-shimmer 1.6s linear infinite;
+}

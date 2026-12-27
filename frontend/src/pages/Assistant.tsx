@@ -5,11 +5,11 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   ArrowUp,
   CheckCircle2,
-  Loader2,
   Mic,
   RotateCcw,
   Square,
@@ -40,6 +40,8 @@ interface ChatMessage {
 
 interface AssistantProps {
   onChatAction: (response: ChatResponse) => void;
+  onErrorToast?: (message: string) => void;
+  onRecordingChange?: (recording: boolean) => void;
 }
 
 function pickSupportedAudioMime(): { mimeType: string; extension: string } {
@@ -60,7 +62,11 @@ function pickSupportedAudioMime(): { mimeType: string; extension: string } {
   return { mimeType: "", extension: "webm" };
 }
 
-export function Assistant({ onChatAction }: AssistantProps) {
+export function Assistant({
+  onChatAction,
+  onErrorToast,
+  onRecordingChange,
+}: AssistantProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [history, setHistory] = useState<ChatHistoryItem[]>([]);
   const [inputValue, setInputValue] = useState("");
@@ -76,6 +82,10 @@ export function Assistant({ onChatAction }: AssistantProps) {
   const timerRef = useRef<number | null>(null);
   const shouldSendOnStopRef = useRef(true);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    onRecordingChange?.(isRecording);
+  }, [isRecording, onRecordingChange]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -180,6 +190,7 @@ export function Assistant({ onChatAction }: AssistantProps) {
           err instanceof ApiError
             ? err.message
             : "Could not reach Lekha assistant. Please try again.";
+        onErrorToast?.(message);
         setMessages((prev) => [
           ...prev,
           {
@@ -193,7 +204,7 @@ export function Assistant({ onChatAction }: AssistantProps) {
         setSending(false);
       }
     },
-    [history, onChatAction],
+    [history, onChatAction, onErrorToast],
   );
 
   function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
@@ -345,9 +356,16 @@ export function Assistant({ onChatAction }: AssistantProps) {
           aria-live="polite"
           className="space-y-5 py-6"
         >
+          <AnimatePresence initial={false}>
           {messages.map((msg) =>
             msg.role === "user" ? (
-              <div key={msg.id} className="flex justify-end">
+              <motion.div
+                key={msg.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="flex justify-end"
+              >
                 <div className="max-w-[85%] rounded-2xl rounded-br-md border border-white/[0.1] bg-[#18181B] px-4 py-3 text-sm text-white sm:max-w-[75%]">
                   {msg.isAudio && msg.transcript && (
                     <p className="font-meta mb-1.5 flex items-center gap-1.5 text-zinc-400">
@@ -359,9 +377,15 @@ export function Assistant({ onChatAction }: AssistantProps) {
                     {msg.content}
                   </p>
                 </div>
-              </div>
+              </motion.div>
             ) : (
-              <div key={msg.id} className="flex flex-col items-start gap-2">
+              <motion.div
+                key={msg.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="flex flex-col items-start gap-2"
+              >
                 <div
                   className={`max-w-[90%] rounded-2xl rounded-bl-md border px-4 py-3.5 text-sm leading-relaxed sm:max-w-[80%] ${
                     msg.isError
@@ -382,26 +406,52 @@ export function Assistant({ onChatAction }: AssistantProps) {
 
                 {/* Grounded Action Confirmation Chip */}
                 {msg.actionTaken && (
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[#CCFF00]/30 bg-[#CCFF00]/[0.08] px-3 py-1 text-[11px] font-medium text-[#CCFF00]">
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.88, y: 4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    transition={{
+                      type: "spring",
+                      stiffness: 420,
+                      damping: 26,
+                      delay: 0.08,
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#CCFF00]/30 bg-[#CCFF00]/[0.08] px-3 py-1 text-[11px] font-medium text-[#CCFF00]"
+                  >
                     <CheckCircle2
                       className="h-3.5 w-3.5 shrink-0"
                       aria-hidden="true"
                     />
                     <span className="capitalize">{msg.actionTaken}</span>
-                  </div>
+                  </motion.div>
                 )}
-              </div>
+              </motion.div>
             ),
           )}
+          </AnimatePresence>
 
+          {/* Sleek 3-dot pulsing typing indicator */}
           {sending && (
-            <div className="flex items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#121215] px-4 py-3 text-xs text-zinc-400 w-fit">
-              <Loader2
-                className="h-3.5 w-3.5 animate-spin text-[#CCFF00]"
-                aria-hidden="true"
-              />
-              <span>Thinking with your ledger…</span>
-            </div>
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.18 }}
+              className="flex w-fit items-center gap-1.5 rounded-2xl rounded-bl-md border border-white/[0.08] bg-[#121215] px-4 py-3.5"
+              aria-label="Assistant is typing"
+            >
+              {[0, 1, 2].map((dot) => (
+                <motion.span
+                  key={dot}
+                  className="h-1.5 w-1.5 rounded-full bg-zinc-400"
+                  animate={{ opacity: [0.3, 1, 0.3], y: [0, -3, 0] }}
+                  transition={{
+                    duration: 1.05,
+                    repeat: Infinity,
+                    delay: dot * 0.16,
+                    ease: "easeInOut",
+                  }}
+                />
+              ))}
+            </motion.div>
           )}
 
           <div ref={scrollEndRef} />

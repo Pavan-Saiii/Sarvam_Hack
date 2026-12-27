@@ -6,6 +6,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -67,6 +68,7 @@ interface QuickLogModalProps {
   initialTab?: ModalTab;
   onClose: () => void;
   onLogged: (items: ExpenseResponse[]) => void;
+  onRecordingChange?: (recording: boolean) => void;
 }
 
 function pickSupportedAudioMime(): { mimeType: string; extension: string } {
@@ -92,6 +94,7 @@ export function QuickLogModal({
   initialTab = "voice",
   onClose,
   onLogged,
+  onRecordingChange,
 }: QuickLogModalProps) {
   const [activeTab, setActiveTab] = useState<ModalTab>(initialTab);
 
@@ -191,6 +194,10 @@ export function QuickLogModal({
       cleanupRecorder();
     };
   }, [cleanupRecorder]);
+
+  useEffect(() => {
+    onRecordingChange?.(isRecording);
+  }, [isRecording, onRecordingChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -397,21 +404,32 @@ export function QuickLogModal({
     }
   }
 
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="quick-log-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isBusy && !isRecording) {
-          onClose();
-        }
-      }}
-    >
-      <div className="overscroll-contain-modal max-h-[92vh] w-full overflow-y-auto rounded-t-3xl border border-white/10 bg-[#121215] sm:max-w-lg sm:rounded-3xl">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="quick-log-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-log-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isBusy && !isRecording) {
+              onClose();
+            }
+          }}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={{ type: "spring", stiffness: 420, damping: 32 }}
+            className="overscroll-contain-modal max-h-[92vh] w-full overflow-y-auto rounded-t-3xl border border-white/10 bg-[#121215] sm:max-w-lg sm:rounded-3xl"
+          >
         {/* Header */}
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-white/[0.06] bg-[#121215]/95 px-6 py-4 backdrop-blur-md">
           <div>
@@ -818,7 +836,9 @@ export function QuickLogModal({
             </form>
           )}
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
